@@ -12,6 +12,7 @@ export type HumanReason =
   | 'review-invalid'
   | 'review-changes'
   | 'out-of-scope'
+  | 'no-changes'
   | 'branch-exists';
 
 export type Decision = { kind: 'fix' } | { kind: 'human'; reason: 'max-fixes' | 'repeated-failure' };

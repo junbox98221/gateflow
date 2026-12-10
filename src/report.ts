@@ -23,7 +23,8 @@ export type Outcome =
 /** 수정 워커가 바꾼 파일과 수정 회차별 diff. 게이트가 쓴 파일은 들어가지 않는다. */
 export type WorkerChanges = { files: string[]; diffPaths: string[] };
 
-export function callAttempt(label: string, call: ClaudeResult, result = '완료'): Attempt {
+/** costUsd는 이 호출만의 비용이다(`chargeCall`로 구함). */
+export function callAttempt(label: string, call: ClaudeResult, costUsd: number, result = '완료'): Attempt {
   return {
     kind: 'call',
     label,
@@ -31,7 +32,7 @@ export function callAttempt(label: string, call: ClaudeResult, result = '완료'
     durationMs: call.durationMs,
     inputTokens: call.inputTokens,
     outputTokens: call.outputTokens,
-    costUsd: call.costUsd,
+    costUsd,
   };
 }
 
@@ -62,6 +63,7 @@ const REASONS: Record<HumanReason, (maxFixes: number) => string> = {
   'review-invalid': () => '리뷰 판정 JSON이 형식에 맞지 않거나 서로 모순됨',
   'review-changes': () => '리뷰 R2에서도 수정 요청',
   'out-of-scope': () => '리뷰어가 이슈 범위 밖 변경을 찾음',
+  'no-changes': () => '기본 브랜치 대비 바뀐 파일이 없음',
   'branch-exists': () => '같은 이름의 브랜치가 이미 있음',
 };
 

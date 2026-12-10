@@ -35,9 +35,9 @@ export async function readIssue(cwd: string, number: number): Promise<Issue> {
   };
 }
 
-/** 이 브랜치에서 이미 열린 PR. 다시 실행했을 때 PR을 두 번 만들지 않으려고 본다. */
-export async function findOpenPr(cwd: string, branch: string): Promise<string | null> {
-  const prs = JSON.parse(await gh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url'], cwd)) as { url: string }[];
+/** 이 브랜치에서 이미 만든 PR(닫히거나 머지된 것 포함). 다시 실행했을 때 PR을 두 번 만들지 않으려고 본다. */
+export async function findPr(cwd: string, branch: string): Promise<string | null> {
+  const prs = JSON.parse(await gh(['pr', 'list', '--head', branch, '--state', 'all', '--json', 'url'], cwd)) as { url: string }[];
   return prs[0]?.url ?? null;
 }
 

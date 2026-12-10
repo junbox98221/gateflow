@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { editorArgs, runClaude, type ClaudeResult } from './claude.ts';
+import { chargeCall, ClaudeError, editorArgs, runClaude, type ClaudeResult, type SessionCosts } from './claude.ts';
 import type { Config } from './config.ts';
 import { runGates } from './gates.ts';
 import { changedFiles, diffTrees, snapshotTree } from './git.ts';
@@ -29,6 +29,7 @@ export async function runGateLoop(run: GateLoopRun): Promise<GateLoopResult> {
   const { config, root, dir, log, attempts, workerChanges } = run;
   await mkdir(dir, { recursive: true });
   const sessionId = randomUUID();
+  const costs: SessionCosts = {};
   let state = initialState;
   for (let round = 1; ; round++) {
     const started = Date.now();
@@ -66,6 +67,7 @@ export async function runGateLoop(run: GateLoopRun): Promise<GateLoopResult> {
     // 게이트가 쓰는 파일(생성물, 캐시)이 섞이지 않도록 워커 실행 직전과 직후만 비교한다.
     const indexPath = join(dir, 'index.tmp');
     const before = await snapshotTree(root, indexPath);
+    const label = `수정 ${fix}회차`;
     let worker: ClaudeResult;
     try {
       worker = await runClaude(
@@ -74,6 +76,9 @@ export async function runGateLoop(run: GateLoopRun): Promise<GateLoopResult> {
         root,
         join(dir, `fix-${fix}.json`),
       );
+    } catch (error) {
+      if (error instanceof ClaudeError) attempts.push(callAttempt(label, error.result, chargeCall(costs, error.result), '오류'));
+      throw error;
     } finally {
       const diff = await diffTrees(root, before, await snapshotTree(root, indexPath));
       if (diff.files.length > 0) {
@@ -83,6 +88,6 @@ export async function runGateLoop(run: GateLoopRun): Promise<GateLoopResult> {
         workerChanges.diffPaths.push(diffPath);
       }
     }
-    attempts.push(callAttempt(`수정 ${fix}회차`, worker));
+    attempts.push(callAttempt(label, worker, chargeCall(costs, worker)));
   }
 }
