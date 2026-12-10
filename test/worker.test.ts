@@ -31,6 +31,12 @@ describe('workerArgs', () => {
       'Grep',
       'Bash(git diff:*)',
       'Bash(git status:*)',
+      'Bash(head:*)',
+      'Bash(tail:*)',
+      'Bash(grep:*)',
+      'Bash(wc:*)',
+      'Bash(cat:*)',
+      'Bash(ls:*)',
       'Bash(pnpm check:*)',
       'Bash(pnpm test:*)',
       '--setting-sources',
@@ -67,6 +73,12 @@ describe('buildPrompt', () => {
     expect(prompt).toContain('/repo/.git/gateflow/runs/x/round-1-test.log');
     expect(prompt).toContain('- src/a.ts');
     expect(prompt).toContain('1. check: `pnpm check`\n2. test: `pnpm test`');
+  });
+
+  it('고친 뒤 실패한 게이트를 직접 돌려 확인하게 하고, 쓸 수 있는 Bash 명령을 알려 준다', () => {
+    expect(prompt).toContain('실패한 게이트 명령(`pnpm test`)을 직접 실행해 통과하는지 확인한다');
+    expect(prompt).toContain('게이트 명령과 git diff, git status, head, tail, grep, wc, cat, ls뿐이다');
+    expect(prompt).toContain('다른 명령이 거부돼도 이 명령들은 계속 쓸 수 있다');
   });
 
   it('출력에 백틱 펜스가 있으면 더 긴 펜스로 감싼다', () => {

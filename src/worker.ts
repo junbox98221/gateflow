@@ -8,6 +8,9 @@ export const TAIL_LINES = 80;
 /** 수정 워커가 쓸 수 있는 내장 도구. 이 밖의 도구(웹, 하위 에이전트 등)는 아예 주지 않는다. */
 const TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'];
 
+/** 게이트 명령 말고 Bash로 허용하는 명령. 로그와 변경을 읽기만 한다. */
+const READ_COMMANDS = ['git diff', 'git status', 'head', 'tail', 'grep', 'wc', 'cat', 'ls'];
+
 export type FailureReport = {
   gate: Gate;
   exitCode: number;
@@ -47,12 +50,13 @@ ${fence}
 규칙:
 - 실패의 원인을 고친다. 테스트를 지우거나 건너뛰게 하거나 검사 설정을 느슨하게 해서 통과시키지 않는다.
 - 커밋, 브랜치 이동, 변경 되돌리기(git checkout, git restore, git stash, git reset)를 하지 않는다.
-- 게이트 명령은 직접 실행해 확인해도 된다. 끝나면 gateflow가 모든 게이트를 처음부터 다시 돌린다.
+- 고친 뒤에는 실패한 게이트 명령(\`${failure.gate.run}\`)을 직접 실행해 통과하는지 확인한다. 끝나면 gateflow가 모든 게이트를 처음부터 다시 돌린다.
+- Bash로 실행할 수 있는 명령은 게이트 명령과 ${READ_COMMANDS.join(', ')}뿐이다. 다른 명령이 거부돼도 이 명령들은 계속 쓸 수 있다. 로그는 Read나 Grep 도구로 읽어도 된다.
 - 마지막 답에는 무엇을 왜 바꿨는지 세 줄 이내로 적는다.
 `;
 }
 
-/** 수정 워커 권한: 읽기·편집, 게이트 명령, git diff·git status. 권한 우회 플래그는 쓰지 않는다. */
+/** 수정 워커 권한: 읽기·편집, 게이트 명령, 읽기 전용 명령. 권한 우회 플래그는 쓰지 않는다. */
 export function allowedTools(gates: Gate[]): string[] {
   return [
     'Read',
@@ -60,8 +64,7 @@ export function allowedTools(gates: Gate[]): string[] {
     'Write',
     'Glob',
     'Grep',
-    'Bash(git diff:*)',
-    'Bash(git status:*)',
+    ...READ_COMMANDS.map((command) => `Bash(${command}:*)`),
     ...gates.map((gate) => `Bash(${gate.run}:*)`),
   ];
 }
