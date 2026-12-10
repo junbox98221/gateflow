@@ -123,6 +123,11 @@ function describeOutcome(outcome: Outcome, maxFixes: number): string {
   }
 }
 
+/** 실행 기록 폴더 이름. */
+export function timestamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
 export function formatDuration(ms: number): string {
   const seconds = ms / 1000;
   if (seconds < 60) return `${seconds.toFixed(1)}s`;

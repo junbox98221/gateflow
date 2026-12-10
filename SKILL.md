@@ -1,6 +1,6 @@
 ---
 name: gateflow
-description: Gate loop for finished implementations. Run it after code changes are done, before review or PR, when the repo has a gateflow config.
+description: Gate loop for finished implementations, and ticket-to-PR runs. Run the gate loop after code changes are done, before review or PR, when the repo has a gateflow config. Run `ticket <issue>` when the user hands over a ready GitHub issue to take to a PR.
 ---
 
 구현을 마친 작업 트리의 최상위 폴더에서 실행한다.
@@ -22,3 +22,16 @@ gateflow가 설정한 게이트를 순서대로 돌리고, 실패하면 수정 �
 
 설정이 없으면(`설정 파일이 없습니다`) 사용자와 게이트 명령을 정해 출력에 나온 경로에 만든다.
 형식은 [README](README.md#설정과-상태)에 있다.
+
+## 이슈 하나를 PR까지
+
+사용자가 구현할 준비가 된 이슈를 맡기면 대상 저장소 최상위에서 실행한다. 작업 트리가 깨끗해야 한다.
+
+```sh
+node <이 스킬 폴더>/src/cli.ts ticket <이슈 번호>
+```
+
+구현 워커, 게이트 루프, 리뷰어를 차례로 돌리고 통과하면 브랜치·커밋·push·PR까지 연다. 종료 0이면 출력의 PR 주소를
+사용자에게 알린다. 머지는 사용자가 한다. 종료 2면 출력의 이유와 목록(정하지 못한 결정, 리뷰 지적)을 사용자에게
+보여 준다. `undecided`는 사용자가 이슈에 코멘트로 답한 뒤 같은 명령을 다시 실행하면 이어 간다. 처음부터 다시 하려면
+사용자가 작업 트리를 되돌린 뒤 `--restart`를 붙인다.
