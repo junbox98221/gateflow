@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { editorArgs, reviewerArgs, runClaude, type ClaudeResult, type Session } from './claude.ts';
+import { chargeCall, ClaudeError, editorArgs, reviewerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
 import { GateflowError, loadConfig } from './config.ts';
 import { runGateLoop } from './gate-loop.ts';
-import { createPr, findOpenPr, readIssue, type Issue } from './github.ts';
+import { createPr, findPr, readIssue, type Issue } from './github.ts';
 import {
   branchExists,
   commitAll,
@@ -60,8 +60,8 @@ export type Phase =
   | { at: 'implement' }
   /** undecided로 멈췄다. 이슈의 새 코멘트(commentsSeen 이후)를 구현 워커에게 넘긴다 */
   | { at: 'answer'; commentsSeen: number; review: Round }
-  /** 구현 워커의 JSON이 형식에 맞지 않았다. 같은 세션에 다시 묻는다 */
-  | { at: 'rename'; review: Round }
+  /** 구현 워커의 JSON이 형식에 맞지 않았다. 같은 세션에 문제를 알려 다시 묻는다 */
+  | { at: 'rename'; review: Round; problems: string[] }
   | { at: 'gates'; review: Round }
   | { at: 'review'; round: Round }
   | { at: 'revise'; issues: ReviewIssue[] }
@@ -77,9 +77,13 @@ export type TicketState = {
   stopped: { reason: HumanReason; detail: string[] } | null;
   /** 앞선 실행까지 포함한 claude 호출 비용 합계 */
   costUsd: number;
+  /** 다음 실행에서 이어 쓸 세션의 누적 비용 */
+  sessionCosts: SessionCosts;
   implementer: { sessionId: string; output: ImplementerOutput | null } | null;
   /** R2가 이어 쓸 R1 세션과, R1이 본 작업 트리 */
   reviewer: { sessionId: string; tree: string; issues: ReviewIssue[] } | null;
+  /** 리뷰가 approve한 작업 트리. 커밋할 트리가 이와 다르면 다시 검사한다 */
+  approvedTree: string | null;
   /** PR 본문에 붙일 마지막 게이트 루프 기록과 리뷰 결과 */
   gates: Attempt[];
   reviews: (Review & { round: Round })[];
@@ -167,8 +171,10 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
       phase: { at: 'implement' },
       stopped: null,
       costUsd: 0,
+      sessionCosts: {},
       implementer: null,
       reviewer: null,
+      approvedTree: null,
       gates: [],
       reviews: [],
     };
@@ -216,20 +222,31 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     return { stop: 'cost-limit', detail: [`$${spent().toFixed(2)} > maxCostUsd $${config.maxCostUsd}`], resume };
   }
 
-  /** 첫 구현만 새 세션을 만들고, 되묻기·답 반영·리뷰 반영은 그 세션을 이어 쓴다. */
-  async function callImplementer(state: TicketState, label: string, prompt: string, resume = true): Promise<ClaudeResult> {
-    const session: Session = { id: requireImplementer(state).sessionId, resume };
-    const name = `${++calls}-implementer`;
-    await writeFile(join(runDir, `${name}.prompt.md`), prompt);
-    log(`${label}: ${config.implementer.model}(${config.implementer.effort})에 맡깁니다`);
-    const result = await runClaude(
-      editorArgs(config.implementer, session, IMPLEMENTER_SCHEMA),
-      prompt,
-      root,
-      join(runDir, `${name}.json`),
-    );
-    attempts.push(callAttempt(label, result));
+  /** claude를 부르고 기록 표에 한 줄을 남긴다. 오류로 끝난 호출의 비용도 남긴다. */
+  async function callClaude(
+    state: TicketState,
+    call: { label: string; name: string; args: string[]; prompt: string; describe?: (result: ClaudeResult) => string },
+  ): Promise<ClaudeResult> {
+    const name = `${++calls}-${call.name}`;
+    await writeFile(join(runDir, `${name}.prompt.md`), call.prompt);
+    let result: ClaudeResult;
+    try {
+      result = await runClaude(call.args, call.prompt, root, join(runDir, `${name}.json`));
+    } catch (error) {
+      if (error instanceof ClaudeError) {
+        attempts.push(callAttempt(call.label, error.result, chargeCall(state.sessionCosts, error.result), '오류'));
+      }
+      throw error;
+    }
+    attempts.push(callAttempt(call.label, result, chargeCall(state.sessionCosts, result), call.describe?.(result)));
     return result;
+  }
+
+  /** 첫 구현만 새 세션을 만들고, 되묻기·답 반영·리뷰 반영은 그 세션을 이어 쓴다. */
+  function callImplementer(state: TicketState, label: string, prompt: string, resume = true): Promise<ClaudeResult> {
+    const session: Session = { id: requireImplementer(state).sessionId, resume };
+    log(`${label}: ${config.implementer.model}(${config.implementer.effort})에 맡깁니다`);
+    return callClaude(state, { label, name: 'implementer', args: editorArgs(config.implementer, session, IMPLEMENTER_SCHEMA), prompt });
   }
 
   async function check(raw: unknown): Promise<Checked> {
@@ -240,14 +257,15 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     return checked;
   }
 
-  /** 구현 워커의 결과를 받아들인다. 형식이 틀리면 같은 세션에 한 번 되묻는다. */
-  async function accept(state: TicketState, result: ClaudeResult, review: Round): Promise<Step> {
-    let checked = await check(result.structured);
+  /** 구현 워커의 결과를 받아들인다. 형식이 틀리면 같은 세션에 `retries`번까지 되묻는다. */
+  async function accept(state: TicketState, result: ClaudeResult, review: Round, retries = 1): Promise<Step> {
+    const checked = await check(result.structured);
     if (checked.kind === 'problems') {
-      const stop = overBudget({ at: 'rename', review });
+      const resume: Phase = { at: 'rename', review, problems: checked.problems };
+      if (retries === 0) return { stop: 'invalid-output', detail: checked.problems, resume };
+      const stop = overBudget(resume);
       if (stop) return stop;
-      checked = await check((await callImplementer(state, '형식 재요청', renamePrompt(checked.problems))).structured);
-      if (checked.kind === 'problems') return { stop: 'invalid-output', detail: checked.problems, resume: { at: 'rename', review } };
+      return accept(state, await callImplementer(state, '형식 재요청', renamePrompt(checked.problems)), review, retries - 1);
     }
     requireImplementer(state).output = checked.output;
     if (checked.output.undecided.length > 0) {
@@ -285,8 +303,7 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
   async function rename(state: TicketState, phase: Extract<Phase, { at: 'rename' }>): Promise<Step> {
     const stop = overBudget(phase);
     if (stop) return stop;
-    const result = await callImplementer(state, '형식 재요청', renamePrompt(['지난 JSON이 형식에 맞지 않았다. 스키마와 규칙을 다시 확인한다']));
-    return accept(state, result, phase.review);
+    return accept(state, await callImplementer(state, '형식 재요청', renamePrompt(phase.problems)), phase.review, 0);
   }
 
   async function gates(state: TicketState, phase: Extract<Phase, { at: 'gates' }>): Promise<Step> {
@@ -313,26 +330,32 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     const stop = overBudget(phase);
     if (stop) return stop;
     const tree = await snapshotTree(root, join(runDir, 'index.tmp'));
+    const whole = await diffTrees(root, state.base.commit, tree);
+    if (whole.files.length === 0) return { stop: 'no-changes', detail: [], resume: RECHECK };
     const previous = phase.round === 2 ? state.reviewer : null;
     if (phase.round === 2 && !previous) throw new GateflowError('R2에 이어 쓸 리뷰어 세션이 상태 파일에 없습니다. --restart로 다시 시작하세요');
     const session: Session = previous ? { id: previous.sessionId, resume: true } : { id: randomUUID(), resume: false };
     const prompt = previous
       ? rereviewPrompt(previous.issues, (await diffTrees(root, previous.tree, tree)).patch)
-      : reviewPrompt(state.issue, `origin/${state.base.branch}`, (await diffTrees(root, state.base.commit, tree)).patch);
+      : reviewPrompt(state.issue, `origin/${state.base.branch}`, whole.patch);
     if (phase.round === 1) state.reviews = [];
 
-    const name = `${++calls}-review-r${phase.round}`;
-    await writeFile(join(runDir, `${name}.prompt.md`), prompt);
     log(`리뷰 R${phase.round}: ${config.reviewer.model}(${config.reviewer.effort})에 맡깁니다`);
-    const result = await runClaude(reviewerArgs(config.reviewer, session, REVIEW_SCHEMA), prompt, root, join(runDir, `${name}.json`));
+    const result = await callClaude(state, {
+      label: `리뷰 R${phase.round}`,
+      name: `review-r${phase.round}`,
+      args: reviewerArgs(config.reviewer, session, REVIEW_SCHEMA),
+      prompt,
+      describe: (call) => parseReview(call.structured)?.verdict ?? '형식 오류',
+    });
     const parsed = parseReview(result.structured);
-    attempts.push(callAttempt(`리뷰 R${phase.round}`, result, parsed?.verdict ?? '형식 오류'));
-    if (!parsed) return { stop: 'review-invalid', detail: [`리뷰어 출력: ${join(runDir, `${name}.json`)}`], resume: RECHECK };
+    if (!parsed) return { stop: 'review-invalid', detail: [`리뷰어 출력: ${runDir}`], resume: RECHECK };
     state.reviews.push({ round: phase.round, ...parsed });
 
     const decision = judgeReview(parsed, phase.round);
     switch (decision.kind) {
       case 'approve':
+        state.approvedTree = tree;
         return { next: { at: 'publish' } };
       case 'revise':
         state.reviewer = { sessionId: session.id, tree, issues: decision.issues };
@@ -353,6 +376,11 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     const output = requireImplementer(state).output;
     if (!output) throw new GateflowError('상태 파일에 구현 워커의 결과가 없습니다. --restart로 다시 시작하세요');
     const branch = config.branchPrefix + output.branch;
+    const committed = (await revParse(root, 'HEAD')) !== state.base.commit;
+    if (!committed && (await snapshotTree(root, join(runDir, 'index.tmp'))) !== state.approvedTree) {
+      log('리뷰한 뒤 작업 트리가 바뀌어 게이트부터 다시 검사합니다');
+      return { next: RECHECK };
+    }
     if ((await currentBranch(root)) !== branch) {
       await assertAtBase(state);
       if (await branchExists(root, branch)) {
@@ -360,9 +388,9 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
       }
       await createBranch(root, branch);
     }
-    if ((await revParse(root, 'HEAD')) === state.base.commit) await commitAll(root, output.commitTitle);
+    if (!committed) await commitAll(root, output.commitTitle);
     await push(root, branch);
-    let url = await findOpenPr(root, branch);
+    let url = await findPr(root, branch);
     if (!url) {
       const bodyPath = join(runDir, 'pr-body.md');
       await writeFile(bodyPath, composePrBody(output.prBody, issueNumber, state.gates, state.reviews));

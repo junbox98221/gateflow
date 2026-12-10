@@ -148,7 +148,7 @@ describe('parseClaudeOutput', () => {
       durationMs: 1200,
       inputTokens: 1110,
       outputTokens: 50,
-      costUsd: 0.05,
+      sessionCostUsd: 0.05,
       summary: 'fixed',
       structured: { verdict: 'approve', issues: [] },
     });

@@ -79,11 +79,31 @@ export type ClaudeResult = {
   durationMs: number;
   inputTokens: number;
   outputTokens: number;
-  costUsd: number;
+  /** 세션 누적 비용. `--resume`한 호출도 이 호출만이 아니라 세션 전체 비용을 낸다 */
+  sessionCostUsd: number;
   summary: string;
   /** `--json-schema`를 줬을 때 스키마를 통과한 결과. 없으면 null */
   structured: unknown;
 };
+
+/** claude가 비용을 쓰고 오류로 끝났다. 그 비용도 기록에 넣을 수 있게 결과를 함께 들고 간다. */
+export class ClaudeError extends GateflowError {
+  readonly result: ClaudeResult;
+  constructor(message: string, result: ClaudeResult) {
+    super(message);
+    this.result = result;
+  }
+}
+
+/** 세션별 직전 누적 비용. 세션 누적값에서 이 호출의 비용을 구하는 데 쓴다. */
+export type SessionCosts = Record<string, number>;
+
+/** 이 호출의 비용을 돌려주고, 세션의 누적값을 갱신한다. */
+export function chargeCall(costs: SessionCosts, result: ClaudeResult): number {
+  const cost = Math.max(0, result.sessionCostUsd - (costs[result.sessionId] ?? 0));
+  costs[result.sessionId] = result.sessionCostUsd;
+  return cost;
+}
 
 export function parseClaudeOutput(stdout: string): ClaudeResult {
   let raw: unknown;
@@ -110,20 +130,21 @@ export function parseClaudeOutput(stdout: string): ClaudeResult {
   if (typeof result.session_id !== 'string') {
     throw new GateflowError(`claude 출력에 session_id가 없습니다: ${stdout.slice(0, 500)}`);
   }
-  if (result.is_error) {
-    throw new GateflowError(`claude가 오류로 끝났습니다(${result.subtype ?? 'unknown'}): ${result.result ?? ''}`);
-  }
   const usage = result.usage ?? {};
-  return {
+  const parsed: ClaudeResult = {
     sessionId: result.session_id,
     durationMs: result.duration_ms ?? 0,
     inputTokens:
       (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0),
     outputTokens: usage.output_tokens ?? 0,
-    costUsd: result.total_cost_usd ?? 0,
+    sessionCostUsd: result.total_cost_usd ?? 0,
     summary: result.result ?? '',
     structured: result.structured_output ?? null,
   };
+  if (result.is_error) {
+    throw new ClaudeError(`claude가 오류로 끝났습니다(${result.subtype ?? 'unknown'}): ${result.result ?? ''}`, parsed);
+  }
+  return parsed;
 }
 
 export async function runClaude(args: string[], prompt: string, cwd: string, outputPath: string): Promise<ClaudeResult> {

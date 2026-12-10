@@ -39,7 +39,7 @@ function writeConfig(extra: Record<string, unknown> = {}): void {
   );
 }
 
-type Response = { action?: string; structured?: unknown; cost?: number };
+type Response = { action?: string; structured?: unknown; cost?: number; error?: boolean };
 
 function ticket(responses: Response[], ...flags: string[]) {
   writeFileSync(join(base, 'responses.json'), JSON.stringify(responses));
@@ -54,6 +54,7 @@ function ticket(responses: Response[], ...flags: string[]) {
       FAKE_CLAUDE_RESPONSES: join(base, 'responses.json'),
       FAKE_GH_LOG: join(base, 'gh.log'),
       FAKE_GH_ISSUE: join(base, 'issue.json'),
+      FAKE_GH_FAIL_CREATE: join(base, 'fail-create'),
     },
   });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -193,6 +194,9 @@ describe('gateflow ticket', () => {
     expect(r2!.prompt).not.toContain('+hi');
     expect(result.stdout).toMatch(/\| 3 \| 리뷰 R1 \| changes \|[\s\S]*\| 5 \| 게이트 1회차 \| 모두 통과 \|[\s\S]*\| 6 \| 리뷰 R2 \| approve \|/);
     expect(ghCalls().find((call) => call.args[1] === 'create')!.body).toContain('- R1: changes\n  - [spec_miss]');
+    // 이어 쓴 세션의 누적 비용을 두 번 세지 않는다
+    expect(result.stdout).toContain('비용 합계: $0.04');
+    expect(result.stdout).toContain('| 4 | 리뷰 반영 | 완료 | 1.5s | 1.0k / 20 ($0.01) |');
   });
 
   it('R2도 수정을 요청하면 종료 2, 다시 실행하면 게이트부터 돌고 새 리뷰어 세션의 R1부터 본다', () => {
@@ -230,6 +234,16 @@ describe('gateflow ticket', () => {
     expect(asked!.prompt).toContain('branch "me/bad..name"는 git 브랜치 이름 규칙에 맞지 않는다');
   });
 
+  it('형식 오류로 멈춘 뒤 다시 실행하면 저장한 문제를 같은 세션에 한 번만 다시 묻는다', () => {
+    const bad = { structured: output({ prTitle: '' }) };
+    expect(ticket([{ ...implement, ...bad }, bad]).code).toBe(2);
+    const again = ticket([{}, {}, { structured: output() }, approve]);
+    expect(again.code).toBe(0);
+    const calls = claudeCalls();
+    expect(session(calls[2]!.args)).toBe(`resume:${option(calls[0]!.args, '--session-id')}`);
+    expect(calls[2]!.prompt).toContain('prTitle는 빈칸이 아닌 한 줄이어야 한다');
+  });
+
   it('되물어도 형식이 틀리면 종료 2', () => {
     const bad = { structured: output({ commitTitle: '두 줄\n제목' }) };
     const failed = ticket([{ ...implement, ...bad }, bad]);
@@ -258,6 +272,47 @@ describe('gateflow ticket', () => {
     expect(again.code).toBe(0);
     expect(claudeCalls()).toHaveLength(2);
     expect(again.stdout).toContain('비용 합계: $0.02');
+  });
+
+  it('기본 브랜치 대비 바뀐 파일이 없으면 리뷰어를 부르지 않고 종료 2', () => {
+    writeConfig({ gates: [{ name: 'test', run: 'true' }] });
+    const result = ticket([{ structured: output() }]);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toContain('기본 브랜치 대비 바뀐 파일이 없음');
+    expect(claudeCalls()).toHaveLength(1);
+  });
+
+  it('오류로 끝난 claude 호출의 비용도 기록하고 합계에 넣는다', () => {
+    const result = ticket([{ error: true, cost: 0.5 }]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain('| 1 | 구현 | 오류 |');
+    expect(result.stdout).toContain('비용 합계: $0.50');
+  });
+
+  it('PR 생성이 실패한 뒤 다시 실행하면 커밋을 다시 만들지 않고 PR만 연다', () => {
+    writeFileSync(join(base, 'fail-create'), '');
+    const failed = ticket([implement, approve]);
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toContain('gh pr create 실패');
+
+    const again = ticket([]);
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('https://github.com/o/r/pull/7');
+    expect(claudeCalls()).toHaveLength(2);
+    expect(git(repo, 'log', '--format=%s', 'main..HEAD')).toBe('feat: feature 파일 추가');
+  });
+
+  it('브랜치 충돌로 멈춘 사이 작업 트리가 바뀌면 다시 실행할 때 게이트와 리뷰부터 다시 한다', () => {
+    git(repo, 'push', '-q', 'origin', 'main:me/feat/feature-file');
+    expect(ticket([implement, approve]).code).toBe(2);
+    git(repo, 'push', '-q', 'origin', '--delete', 'me/feat/feature-file');
+    writeFileSync(join(repo, 'extra.txt'), 'later\n');
+
+    const again = ticket([{}, {}, approve]);
+    expect(again.code).toBe(0);
+    expect(claudeCalls()).toHaveLength(3);
+    expect(claudeCalls()[2]!.prompt).toContain('+later');
+    expect(git(repo, 'show', '--name-only', '--format=', 'HEAD').split('\n').sort()).toEqual(['extra.txt', 'feature.txt']);
   });
 
   it('워커가 금지 목록을 빠져나가 커밋하면 리뷰 전에 종료 1', () => {
