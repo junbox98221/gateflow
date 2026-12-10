@@ -8,13 +8,29 @@ export type Gate = { name: string; run: string };
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+export type Role = { model: string; effort: Effort };
+
 export type Config = {
   gates: Gate[];
   maxFixes: number;
-  worker: { model: string; effort: Effort };
+  /** 게이트 실패를 고치는 수정 워커 */
+  worker: Role;
+  /** `ticket`: 이슈를 구현하는 워커 */
+  implementer: Role;
+  /** `ticket`: 읽기만 하는 리뷰어 */
+  reviewer: Role;
+  branchPrefix: string;
+  maxCostUsd: number;
 };
 
-const DEFAULTS = { maxFixes: 3, model: 'sonnet', effort: 'medium' } as const;
+const DEFAULTS = {
+  maxFixes: 3,
+  worker: { model: 'sonnet', effort: 'medium' },
+  implementer: { model: 'opus', effort: 'medium' },
+  reviewer: { model: 'sonnet', effort: 'medium' },
+  branchPrefix: '',
+  maxCostUsd: 10,
+} as const;
 
 export async function loadConfig(path: string): Promise<Config> {
   let text: string;
@@ -53,16 +69,35 @@ export function parseConfig(raw: unknown): Config {
     throw new GateflowError('maxFixes는 0 이상의 정수여야 합니다');
   }
 
-  const worker = raw.worker ?? {};
-  if (!isObject(worker)) throw new GateflowError('worker는 객체여야 합니다');
-  const model = worker.model ?? DEFAULTS.model;
-  if (!isNonEmptyString(model)) throw new GateflowError('worker.model은 비어 있지 않은 문자열이어야 합니다');
-  const effort = worker.effort ?? DEFAULTS.effort;
-  if (!EFFORTS.includes(effort as Effort)) {
-    throw new GateflowError(`worker.effort는 ${EFFORTS.join(', ')} 중 하나여야 합니다`);
+  const branchPrefix = raw.branchPrefix ?? DEFAULTS.branchPrefix;
+  if (typeof branchPrefix !== 'string') throw new GateflowError('branchPrefix는 문자열이어야 합니다');
+
+  const maxCostUsd = raw.maxCostUsd ?? DEFAULTS.maxCostUsd;
+  if (typeof maxCostUsd !== 'number' || !(maxCostUsd > 0)) {
+    throw new GateflowError('maxCostUsd는 0보다 큰 수여야 합니다');
   }
 
-  return { gates: parsedGates, maxFixes, worker: { model, effort: effort as Effort } };
+  return {
+    gates: parsedGates,
+    maxFixes,
+    worker: parseRole(raw, 'worker'),
+    implementer: parseRole(raw, 'implementer'),
+    reviewer: parseRole(raw, 'reviewer'),
+    branchPrefix,
+    maxCostUsd,
+  };
+}
+
+function parseRole(raw: Record<string, unknown>, key: 'worker' | 'implementer' | 'reviewer'): Role {
+  const role = raw[key] ?? {};
+  if (!isObject(role)) throw new GateflowError(`${key}는 객체여야 합니다`);
+  const model = role.model ?? DEFAULTS[key].model;
+  if (!isNonEmptyString(model)) throw new GateflowError(`${key}.model은 비어 있지 않은 문자열이어야 합니다`);
+  const effort = role.effort ?? DEFAULTS[key].effort;
+  if (!EFFORTS.includes(effort as Effort)) {
+    throw new GateflowError(`${key}.effort는 ${EFFORTS.join(', ')} 중 하나여야 합니다`);
+  }
+  return { model, effort: effort as Effort };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

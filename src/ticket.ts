@@ -1,0 +1,435 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chargeCall, ClaudeError, editorArgs, reviewerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
+import { GateflowError, loadConfig } from './config.ts';
+import { runGateLoop } from './gate-loop.ts';
+import { createPr, findPr, readIssue, type Issue } from './github.ts';
+import {
+  branchExists,
+  commitAll,
+  createBranch,
+  currentBranch,
+  detachAt,
+  diffTrees,
+  fetchDefaultBranch,
+  findRepo,
+  isClean,
+  isValidBranchName,
+  push,
+  revParse,
+  snapshotTree,
+} from './git.ts';
+import {
+  answerPrompt,
+  branchProblem,
+  checkImplementerOutput,
+  IMPLEMENTER_SCHEMA,
+  implementPrompt,
+  renamePrompt,
+  revisePrompt,
+  type Checked,
+  type ImplementerOutput,
+} from './implementer.ts';
+import type { HumanReason } from './loop.ts';
+import {
+  attemptsCost,
+  callAttempt,
+  outcomeExitCode,
+  renderAttempts,
+  renderReport,
+  timestamp,
+  type Attempt,
+  type Outcome,
+  type WorkerChanges,
+} from './report.ts';
+import {
+  describeIssue,
+  judgeReview,
+  parseReview,
+  REVIEW_SCHEMA,
+  rereviewPrompt,
+  reviewPrompt,
+  type Review,
+  type ReviewIssue,
+  type Round,
+} from './review.ts';
+
+/** 다음에 할 일. 멈출 때도 다시 실행하면 이어 갈 단계를 적어 둔다. */
+export type Phase =
+  | { at: 'implement' }
+  /** undecided로 멈췄다. 이슈의 새 코멘트(commentsSeen 이후)를 구현 워커에게 넘긴다 */
+  | { at: 'answer'; commentsSeen: number; review: Round }
+  /** 구현 워커의 JSON이 형식에 맞지 않았다. 같은 세션에 문제를 알려 다시 묻는다 */
+  | { at: 'rename'; review: Round; problems: string[] }
+  | { at: 'gates'; review: Round }
+  | { at: 'review'; round: Round }
+  | { at: 'revise'; issues: ReviewIssue[] }
+  | { at: 'publish' }
+  | { at: 'done'; url: string };
+
+export type TicketState = {
+  version: 1;
+  issue: Issue;
+  /** 시작할 때 옮겨 간 origin 기본 브랜치와 그 커밋 */
+  base: { branch: string; commit: string };
+  phase: Phase;
+  stopped: { reason: HumanReason; detail: string[] } | null;
+  /** 앞선 실행까지 포함한 claude 호출 비용 합계 */
+  costUsd: number;
+  /** 다음 실행에서 이어 쓸 세션의 누적 비용 */
+  sessionCosts: SessionCosts;
+  implementer: { sessionId: string; output: ImplementerOutput | null } | null;
+  /** R2가 이어 쓸 R1 세션과, R1이 본 작업 트리 */
+  reviewer: { sessionId: string; tree: string; issues: ReviewIssue[] } | null;
+  /** 리뷰가 approve한 작업 트리. 커밋할 트리가 이와 다르면 다시 검사한다 */
+  approvedTree: string | null;
+  /** PR 본문에 붙일 마지막 게이트 루프 기록과 리뷰 결과 */
+  gates: Attempt[];
+  reviews: (Review & { round: Round })[];
+};
+
+type Step = { next: Phase } | { stop: HumanReason; detail: string[]; resume: Phase };
+
+/** 게이트·리뷰에서 사람에게 넘겼다면, 사람이 작업 트리를 고친 뒤 게이트부터 다시 돌리고 리뷰는 R1부터 한다. */
+const RECHECK: Phase = { at: 'gates', review: 1 };
+
+/** PR 본문: 워커가 쓴 본문에 이슈를 닫는 줄이 없으면 붙이고, 게이트 기록과 리뷰 결과를 끝에 덧붙인다. */
+export function composePrBody(body: string, issue: number, gates: Attempt[], reviews: TicketState['reviews']): string {
+  const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #${issue}\\b`, 'i').test(body)
+    ? body.trim()
+    : `Closes #${issue}\n\n${body.trim()}`;
+  const reviewLines = reviews.flatMap((review) => [
+    `- R${review.round}: ${review.verdict}`,
+    ...review.issues.map((issue) => `  - ${describeIssue(issue)}`),
+  ]);
+  return [closes, '', '## 검사 기록', '', ...renderAttempts(gates), '', '## 리뷰', '', ...reviewLines, ''].join('\n');
+}
+
+export async function runTicket(issueNumber: number, options: { restart: boolean; log: (line: string) => void }): Promise<number> {
+  const { log } = options;
+  const repo = await findRepo(process.cwd());
+  const root = repo.root;
+  const config = await loadConfig(join(repo.commonDir, 'gateflow', 'config.json'));
+  const dir = join(repo.gitDir, 'gateflow', `issue-${issueNumber}`);
+  const statePath = join(dir, 'state.json');
+  if (options.restart) await rm(statePath, { force: true });
+  const runDir = join(dir, 'runs', timestamp());
+  await mkdir(runDir, { recursive: true });
+  log(`기록: ${runDir}`);
+
+  const attempts: Attempt[] = [];
+  const workerChanges: WorkerChanges = { files: [], diffPaths: [] };
+  let state = await loadState(statePath);
+  const costBefore = state?.costUsd ?? 0;
+  const spent = () => costBefore + attemptsCost(attempts);
+  let calls = 0;
+  let gateLoops = 0;
+
+  let outcome: Outcome;
+  try {
+    if (!state) {
+      state = await start();
+      await save();
+    } else if (state.stopped) {
+      log(`앞선 실행이 멈춘 곳(${state.stopped.reason})에서 이어 갑니다`);
+      state.stopped = null;
+    }
+    outcome = await drive(state);
+  } catch (error) {
+    if (!(error instanceof GateflowError)) throw error;
+    log(`오류: ${error.message}`);
+    outcome = { kind: 'error', message: error.message };
+  }
+  if (state) {
+    state.costUsd = spent();
+    await save();
+  }
+
+  const report = renderReport({ attempts, outcome, maxFixes: config.maxFixes, runDir, workerChanges, totalCostUsd: spent() });
+  await writeFile(join(runDir, 'report.md'), report);
+  await writeFile(join(runDir, 'run.json'), JSON.stringify({ outcome, attempts, workerChanges }, null, 2));
+  process.stdout.write(report);
+  return outcomeExitCode(outcome);
+
+  async function save(): Promise<void> {
+    await writeFile(statePath, JSON.stringify(state, null, 2));
+  }
+
+  async function start(): Promise<TicketState> {
+    if (!(await isClean(root))) {
+      throw new GateflowError('작업 트리가 깨끗하지 않습니다. 변경을 커밋하거나 치운 뒤 다시 실행하세요');
+    }
+    const issue = await readIssue(root, issueNumber);
+    const branch = await fetchDefaultBranch(root);
+    await detachAt(root, `origin/${branch}`);
+    log(`이슈 #${issue.number} "${issue.title}"를 origin/${branch} 위에서 시작합니다`);
+    return {
+      version: 1,
+      issue,
+      base: { branch, commit: await revParse(root, 'HEAD') },
+      phase: { at: 'implement' },
+      stopped: null,
+      costUsd: 0,
+      sessionCosts: {},
+      implementer: null,
+      reviewer: null,
+      approvedTree: null,
+      gates: [],
+      reviews: [],
+    };
+  }
+
+  async function drive(state: TicketState): Promise<Outcome> {
+    for (;;) {
+      const phase = state.phase;
+      if (phase.at === 'done') return { kind: 'pr', url: phase.url };
+      const step = await run(state, phase);
+      state.costUsd = spent();
+      if ('stop' in step) {
+        state.phase = step.resume;
+        state.stopped = { reason: step.stop, detail: step.detail };
+        await save();
+        return { kind: 'human', reason: step.stop, detail: step.detail };
+      }
+      state.phase = step.next;
+      await save();
+    }
+  }
+
+  function run(state: TicketState, phase: Exclude<Phase, { at: 'done' }>): Promise<Step> {
+    switch (phase.at) {
+      case 'implement':
+        return implement(state);
+      case 'answer':
+        return answer(state, phase);
+      case 'rename':
+        return rename(state, phase);
+      case 'gates':
+        return gates(state, phase);
+      case 'review':
+        return review(state, phase);
+      case 'revise':
+        return revise(state, phase);
+      case 'publish':
+        return publish(state);
+    }
+  }
+
+  /** 워커나 리뷰어를 부르기 직전에 본다. 넘었으면 같은 단계에서 다시 시작하도록 멈춘다. */
+  function overBudget(resume: Phase): Step | null {
+    if (spent() <= config.maxCostUsd) return null;
+    return { stop: 'cost-limit', detail: [`$${spent().toFixed(2)} > maxCostUsd $${config.maxCostUsd}`], resume };
+  }
+
+  /** claude를 부르고 기록 표에 한 줄을 남긴다. 오류로 끝난 호출의 비용도 남긴다. */
+  async function callClaude(
+    state: TicketState,
+    call: { label: string; name: string; args: string[]; prompt: string; describe?: (result: ClaudeResult) => string },
+  ): Promise<ClaudeResult> {
+    const name = `${++calls}-${call.name}`;
+    await writeFile(join(runDir, `${name}.prompt.md`), call.prompt);
+    let result: ClaudeResult;
+    try {
+      result = await runClaude(call.args, call.prompt, root, join(runDir, `${name}.json`));
+    } catch (error) {
+      if (error instanceof ClaudeError) {
+        attempts.push(callAttempt(call.label, error.result, chargeCall(state.sessionCosts, error.result), '오류'));
+      }
+      throw error;
+    }
+    attempts.push(callAttempt(call.label, result, chargeCall(state.sessionCosts, result), call.describe?.(result)));
+    return result;
+  }
+
+  /** 첫 구현만 새 세션을 만들고, 되묻기·답 반영·리뷰 반영은 그 세션을 이어 쓴다. */
+  function callImplementer(state: TicketState, label: string, prompt: string, resume = true): Promise<ClaudeResult> {
+    const session: Session = { id: requireImplementer(state).sessionId, resume };
+    log(`${label}: ${config.implementer.model}(${config.implementer.effort})에 맡깁니다`);
+    return callClaude(state, { label, name: 'implementer', args: editorArgs(config.implementer, session, IMPLEMENTER_SCHEMA), prompt });
+  }
+
+  async function check(raw: unknown): Promise<Checked> {
+    const checked = checkImplementerOutput(raw);
+    if (checked.kind === 'ok' && !(await isValidBranchName(root, config.branchPrefix + checked.output.branch))) {
+      return { kind: 'problems', problems: [branchProblem(config.branchPrefix + checked.output.branch)] };
+    }
+    return checked;
+  }
+
+  /** 구현 워커의 결과를 받아들인다. 형식이 틀리면 같은 세션에 `retries`번까지 되묻는다. */
+  async function accept(state: TicketState, result: ClaudeResult, review: Round, retries = 1): Promise<Step> {
+    const checked = await check(result.structured);
+    if (checked.kind === 'problems') {
+      const resume: Phase = { at: 'rename', review, problems: checked.problems };
+      if (retries === 0) return { stop: 'invalid-output', detail: checked.problems, resume };
+      const stop = overBudget(resume);
+      if (stop) return stop;
+      return accept(state, await callImplementer(state, '형식 재요청', renamePrompt(checked.problems)), review, retries - 1);
+    }
+    requireImplementer(state).output = checked.output;
+    if (checked.output.undecided.length > 0) {
+      return {
+        stop: 'undecided',
+        detail: [...checked.output.undecided, `답할 곳: ${state.issue.url}`],
+        resume: { at: 'answer', commentsSeen: state.issue.comments.length, review },
+      };
+    }
+    return { next: { at: 'gates', review } };
+  }
+
+  async function implement(state: TicketState): Promise<Step> {
+    const stop = overBudget(state.phase);
+    if (stop) return stop;
+    // 앞선 구현 호출이 도중에 실패했으면 세션이 반쯤 생겼을 수 있으니, 구현은 늘 새 세션으로 시작한다.
+    state.implementer = { sessionId: randomUUID(), output: null };
+    const result = await callImplementer(state, '구현', implementPrompt(state.issue, config.gates, config.branchPrefix), false);
+    return accept(state, result, 1);
+  }
+
+  async function answer(state: TicketState, phase: Extract<Phase, { at: 'answer' }>): Promise<Step> {
+    const issue = await readIssue(root, issueNumber);
+    const fresh = issue.comments.slice(phase.commentsSeen);
+    if (fresh.length === 0) {
+      const undecided = requireImplementer(state).output?.undecided ?? [];
+      return { stop: 'undecided', detail: ['이슈에 새 코멘트가 없습니다', ...undecided, `답할 곳: ${issue.url}`], resume: phase };
+    }
+    const stop = overBudget(phase);
+    if (stop) return stop;
+    state.issue = issue;
+    return accept(state, await callImplementer(state, '답 반영', answerPrompt(fresh)), phase.review);
+  }
+
+  async function rename(state: TicketState, phase: Extract<Phase, { at: 'rename' }>): Promise<Step> {
+    const stop = overBudget(phase);
+    if (stop) return stop;
+    return accept(state, await callImplementer(state, '형식 재요청', renamePrompt(phase.problems)), phase.review, 0);
+  }
+
+  async function gates(state: TicketState, phase: Extract<Phase, { at: 'gates' }>): Promise<Step> {
+    const first = attempts.length;
+    const result = await runGateLoop({
+      config,
+      root,
+      dir: join(runDir, `gates-${++gateLoops}`),
+      log,
+      attempts,
+      workerChanges,
+      beforeWorker: () => (spent() > config.maxCostUsd ? 'cost-limit' : null),
+    });
+    if (result.kind === 'pass') {
+      state.gates = attempts.slice(first);
+      return { next: { at: 'review', round: phase.review } };
+    }
+    if (result.reason === 'cost-limit') return { stop: 'cost-limit', detail: [`$${spent().toFixed(2)} > maxCostUsd $${config.maxCostUsd}`], resume: phase };
+    return { stop: result.reason, detail: [], resume: RECHECK };
+  }
+
+  async function review(state: TicketState, phase: Extract<Phase, { at: 'review' }>): Promise<Step> {
+    await assertAtBase(state);
+    const stop = overBudget(phase);
+    if (stop) return stop;
+    const tree = await snapshotTree(root, join(runDir, 'index.tmp'));
+    const whole = await diffTrees(root, state.base.commit, tree);
+    if (whole.files.length === 0) return { stop: 'no-changes', detail: [], resume: RECHECK };
+    const previous = phase.round === 2 ? state.reviewer : null;
+    if (phase.round === 2 && !previous) throw new GateflowError('R2에 이어 쓸 리뷰어 세션이 상태 파일에 없습니다. --restart로 다시 시작하세요');
+    const session: Session = previous ? { id: previous.sessionId, resume: true } : { id: randomUUID(), resume: false };
+    const prompt = previous
+      ? rereviewPrompt(previous.issues, (await diffTrees(root, previous.tree, tree)).patch)
+      : reviewPrompt(state.issue, `origin/${state.base.branch}`, whole.patch);
+    if (phase.round === 1) state.reviews = [];
+
+    log(`리뷰 R${phase.round}: ${config.reviewer.model}(${config.reviewer.effort})에 맡깁니다`);
+    const result = await callClaude(state, {
+      label: `리뷰 R${phase.round}`,
+      name: `review-r${phase.round}`,
+      args: reviewerArgs(config.reviewer, session, REVIEW_SCHEMA),
+      prompt,
+      describe: (call) => parseReview(call.structured)?.verdict ?? '형식 오류',
+    });
+    const parsed = parseReview(result.structured);
+    if (!parsed) return { stop: 'review-invalid', detail: [`리뷰어 출력: ${runDir}`], resume: RECHECK };
+    state.reviews.push({ round: phase.round, ...parsed });
+
+    const decision = judgeReview(parsed, phase.round);
+    switch (decision.kind) {
+      case 'approve':
+        state.approvedTree = tree;
+        return { next: { at: 'publish' } };
+      case 'revise':
+        state.reviewer = { sessionId: session.id, tree, issues: decision.issues };
+        return { next: { at: 'revise', issues: decision.issues } };
+      case 'human':
+        return { stop: decision.reason, detail: parsed.issues.map(describeIssue), resume: RECHECK };
+    }
+  }
+
+  async function revise(state: TicketState, phase: Extract<Phase, { at: 'revise' }>): Promise<Step> {
+    const stop = overBudget(phase);
+    if (stop) return stop;
+    return accept(state, await callImplementer(state, '리뷰 반영', revisePrompt(phase.issues)), 2);
+  }
+
+  /** 다시 실행해도 같은 결과가 되도록, 이미 끝난 git·PR 단계는 실제 상태를 보고 건너뛴다. */
+  async function publish(state: TicketState): Promise<Step> {
+    const output = requireImplementer(state).output;
+    if (!output) throw new GateflowError('상태 파일에 구현 워커의 결과가 없습니다. --restart로 다시 시작하세요');
+    const branch = config.branchPrefix + output.branch;
+    const committed = (await revParse(root, 'HEAD')) !== state.base.commit;
+    if (!committed && (await snapshotTree(root, join(runDir, 'index.tmp'))) !== state.approvedTree) {
+      log('리뷰한 뒤 작업 트리가 바뀌어 게이트부터 다시 검사합니다');
+      return { next: RECHECK };
+    }
+    if ((await currentBranch(root)) !== branch) {
+      await assertAtBase(state);
+      if (await branchExists(root, branch)) {
+        return { stop: 'branch-exists', detail: [`${branch}: 로컬이나 origin의 브랜치를 치운 뒤 다시 실행`], resume: { at: 'publish' } };
+      }
+      await createBranch(root, branch);
+    }
+    if (!committed) await commitAll(root, output.commitTitle);
+    await push(root, branch);
+    let url = await findPr(root, branch);
+    if (!url) {
+      const bodyPath = join(runDir, 'pr-body.md');
+      await writeFile(bodyPath, composePrBody(output.prBody, issueNumber, state.gates, state.reviews));
+      url = await createPr(root, { title: output.prTitle, bodyPath, base: state.base.branch, head: branch });
+    }
+    log(`PR: ${url}`);
+    return { next: { at: 'done', url } };
+  }
+
+  /** 금지 목록을 빠져나가 워커가 커밋하거나 브랜치를 옮겼으면 리뷰와 커밋의 기준이 틀어진다. */
+  async function assertAtBase(state: TicketState): Promise<void> {
+    const [head, branch] = await Promise.all([revParse(root, 'HEAD'), currentBranch(root)]);
+    if (head !== state.base.commit || branch !== '') {
+      throw new GateflowError(
+        `HEAD가 시작한 커밋(${state.base.commit.slice(0, 7)}, 브랜치 없음)에서 벗어났습니다. 워커가 커밋하거나 브랜치를 옮겼을 수 있습니다. ` +
+          `git switch --detach ${state.base.commit.slice(0, 7)} 등으로 되돌린 뒤 다시 실행하세요`,
+      );
+    }
+  }
+}
+
+function requireImplementer(state: TicketState): NonNullable<TicketState['implementer']> {
+  if (!state.implementer) throw new GateflowError('상태 파일에 구현 워커 세션이 없습니다. --restart로 다시 시작하세요');
+  return state.implementer;
+}
+
+async function loadState(path: string): Promise<TicketState | null> {
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch {
+    return null;
+  }
+  let state: TicketState;
+  try {
+    state = JSON.parse(text) as TicketState;
+  } catch {
+    throw new GateflowError(`상태 파일이 올바른 JSON이 아닙니다: ${path}. --restart로 다시 시작하세요`);
+  }
+  if (state.version !== 1) throw new GateflowError(`상태 파일 형식을 알 수 없습니다: ${path}. --restart로 다시 시작하세요`);
+  return state;
+}

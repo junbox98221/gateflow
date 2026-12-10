@@ -2,9 +2,20 @@ import { createHash } from 'node:crypto';
 
 export type LoopState = { fixes: number; lastFingerprint: string | null };
 
-export type HumanReason = 'max-fixes' | 'repeated-failure';
+/** 사람에게 넘기는 이유. 게이트 루프는 앞의 셋을 내고, 나머지는 `ticket` 흐름이 낸다. */
+export type HumanReason =
+  | 'max-fixes'
+  | 'repeated-failure'
+  | 'cost-limit'
+  | 'undecided'
+  | 'invalid-output'
+  | 'review-invalid'
+  | 'review-changes'
+  | 'out-of-scope'
+  | 'no-changes'
+  | 'branch-exists';
 
-export type Decision = { kind: 'fix' } | { kind: 'human'; reason: HumanReason };
+export type Decision = { kind: 'fix' } | { kind: 'human'; reason: 'max-fixes' | 'repeated-failure' };
 
 export const initialState: LoopState = { fixes: 0, lastFingerprint: null };
 
