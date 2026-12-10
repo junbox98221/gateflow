@@ -59,6 +59,64 @@ export async function diffTrees(root: string, from: string, to: string): Promise
   return { files: lines(names), patch };
 }
 
+/** 추적하지 않는 새 파일까지 없어야 깨끗하다. */
+export async function isClean(root: string): Promise<boolean> {
+  return (await git(['status', '--porcelain'], root)).trim() === '';
+}
+
+/** origin을 받아 오고, origin의 기본 브랜치 이름을 돌려준다. */
+export async function fetchDefaultBranch(root: string): Promise<string> {
+  await git(['fetch', '--quiet', 'origin'], root);
+  const match = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(await git(['ls-remote', '--symref', 'origin', 'HEAD'], root));
+  if (!match?.[1]) throw new GateflowError('origin의 기본 브랜치를 알 수 없습니다');
+  return match[1];
+}
+
+/** 브랜치를 만들지 않고 ref로 옮긴다. 원래 브랜치는 그대로 남는다. */
+export async function detachAt(root: string, ref: string): Promise<void> {
+  await git(['switch', '--quiet', '--detach', ref], root);
+}
+
+export async function revParse(root: string, ref: string): Promise<string> {
+  return (await git(['rev-parse', '--verify', ref], root)).trim();
+}
+
+/** 브랜치에 있지 않으면 빈 문자열. */
+export async function currentBranch(root: string): Promise<string> {
+  return (await git(['branch', '--show-current'], root)).trim();
+}
+
+export async function isValidBranchName(root: string, name: string): Promise<boolean> {
+  try {
+    await git(['check-ref-format', '--branch', name], root);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 로컬이나 origin에 같은 이름의 브랜치가 있는지. */
+export async function branchExists(root: string, name: string): Promise<boolean> {
+  const [local, remote] = await Promise.all([
+    git(['branch', '--list', name], root),
+    git(['ls-remote', '--heads', 'origin', `refs/heads/${name}`], root),
+  ]);
+  return local.trim() !== '' || remote.trim() !== '';
+}
+
+export async function createBranch(root: string, name: string): Promise<void> {
+  await git(['switch', '--quiet', '-c', name], root);
+}
+
+export async function commitAll(root: string, title: string): Promise<void> {
+  await git(['add', '-A'], root);
+  await git(['commit', '--quiet', '-m', title], root);
+}
+
+export async function push(root: string, branch: string): Promise<void> {
+  await git(['push', '--quiet', '-u', 'origin', branch], root);
+}
+
 function lines(text: string): string[] {
   return text.split('\n').filter((line) => line !== '');
 }

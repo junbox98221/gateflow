@@ -1,0 +1,27 @@
+// 테스트용 가짜 gh. 받은 인자를 FAKE_GH_LOG에 기록한다.
+// - issue view: FAKE_GH_ISSUE 파일의 JSON을 그대로 낸다.
+// - pr list: 열린 PR이 없다고 답한다. 앞서 pr create를 했으면 그 PR을 낸다.
+// - pr create: --body-file의 내용을 함께 기록하고 PR 주소를 낸다.
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const log = process.env.FAKE_GH_LOG;
+const option = (name) => args[args.indexOf(name) + 1];
+const created = () =>
+  existsSync(log) && readFileSync(log, 'utf8').trim().split('\n').some((line) => JSON.parse(line).args[1] === 'create');
+
+const [group, command] = args;
+if (group === 'issue' && command === 'view') {
+  appendFileSync(log, JSON.stringify({ args }) + '\n');
+  process.stdout.write(readFileSync(process.env.FAKE_GH_ISSUE, 'utf8'));
+} else if (group === 'pr' && command === 'list') {
+  const prs = created() ? [{ url: 'https://github.com/o/r/pull/7' }] : [];
+  appendFileSync(log, JSON.stringify({ args }) + '\n');
+  process.stdout.write(JSON.stringify(prs));
+} else if (group === 'pr' && command === 'create') {
+  appendFileSync(log, JSON.stringify({ args, body: readFileSync(option('--body-file'), 'utf8') }) + '\n');
+  process.stdout.write('https://github.com/o/r/pull/7\n');
+} else {
+  process.stderr.write(`fake gh: unknown command ${args.join(' ')}\n`);
+  process.exit(9);
+}
