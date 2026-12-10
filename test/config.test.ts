@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { GateflowError, parseConfig } from '../src/config.ts';
 
 describe('parseConfig', () => {
-  it('생략한 값은 기본값(수정 3회, sonnet, medium)으로 채운다', () => {
+  it('생략한 값은 기본값으로 채운다', () => {
     expect(parseConfig({ gates: [{ name: 'check', run: 'pnpm check' }] })).toEqual({
       gates: [{ name: 'check', run: 'pnpm check' }],
       maxFixes: 3,
       worker: { model: 'sonnet', effort: 'medium' },
+      implementer: { model: 'opus', effort: 'medium' },
+      reviewer: { model: 'sonnet', effort: 'medium' },
+      branchPrefix: '',
+      maxCostUsd: 10,
     });
   });
 
@@ -18,6 +22,9 @@ describe('parseConfig', () => {
     ['maxFixes 음수', { gates: [{ name: 'a', run: 'x' }], maxFixes: -1 }],
     ['maxFixes 소수', { gates: [{ name: 'a', run: 'x' }], maxFixes: 1.5 }],
     ['effort 오타', { gates: [{ name: 'a', run: 'x' }], worker: { effort: 'mid' } }],
+    ['reviewer 모델 빈칸', { gates: [{ name: 'a', run: 'x' }], reviewer: { model: ' ' } }],
+    ['branchPrefix 숫자', { gates: [{ name: 'a', run: 'x' }], branchPrefix: 1 }],
+    ['maxCostUsd 0', { gates: [{ name: 'a', run: 'x' }], maxCostUsd: 0 }],
   ])('%s이면 GateflowError', (_label, raw) => {
     expect(() => parseConfig(raw)).toThrow(GateflowError);
   });

@@ -6,7 +6,7 @@ describe('renderReport', () => {
     const text = renderReport({
       attempts: [
         { kind: 'gates', round: 1, durationMs: 3200, passed: ['check'], failed: 'test' },
-        { kind: 'fix', index: 1, durationMs: 65_000, inputTokens: 12_345, outputTokens: 678, costUsd: 0.123 },
+        { kind: 'call', label: '수정 1회차', result: '완료', durationMs: 65_000, inputTokens: 12_345, outputTokens: 678, costUsd: 0.123 },
         { kind: 'gates', round: 2, durationMs: 4000, passed: ['check', 'test'], failed: null },
       ],
       outcome: { kind: 'pass' },
