@@ -1,15 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { advance, fingerprint, initialState, lastLines, normalizeOutput, type LoopState } from '../src/loop.ts';
 
-const fail = (fp: string) => ({ passed: false as const, gate: 'test', fingerprint: fp });
-
 describe('advance', () => {
-  it('통과하면 끝낸다', () => {
-    expect(advance(initialState, { passed: true }, 3).decision).toEqual({ kind: 'pass' });
-  });
-
   it('실패하면 수정 워커를 부르고 수정 횟수와 지문을 남긴다', () => {
-    const step = advance(initialState, fail('a'), 3);
+    const step = advance(initialState, 'a', 3);
     expect(step.decision).toEqual({ kind: 'fix' });
     expect(step.state).toEqual({ fixes: 1, lastFingerprint: 'a' });
   });
@@ -17,7 +11,7 @@ describe('advance', () => {
   it('수정 3회 뒤에도 실패하면 사람에게 넘긴다', () => {
     let state: LoopState = initialState;
     const decisions = ['a', 'b', 'c', 'd'].map((fp) => {
-      const step = advance(state, fail(fp), 3);
+      const step = advance(state, fp, 3);
       state = step.state;
       return step.decision;
     });
@@ -30,18 +24,18 @@ describe('advance', () => {
   });
 
   it('같은 지문이 연달아 두 번 나오면 상한 전에 멈춘다', () => {
-    const first = advance(initialState, fail('a'), 3);
-    expect(advance(first.state, fail('a'), 3).decision).toEqual({ kind: 'human', reason: 'repeated-failure' });
+    const first = advance(initialState, 'a', 3);
+    expect(advance(first.state, 'a', 3).decision).toEqual({ kind: 'human', reason: 'repeated-failure' });
   });
 
   it('같은 지문이라도 사이에 다른 실패가 있었으면 계속 고친다', () => {
-    const first = advance(initialState, fail('a'), 3);
-    const second = advance(first.state, fail('b'), 3);
-    expect(advance(second.state, fail('a'), 3).decision).toEqual({ kind: 'fix' });
+    const first = advance(initialState, 'a', 3);
+    const second = advance(first.state, 'b', 3);
+    expect(advance(second.state, 'a', 3).decision).toEqual({ kind: 'fix' });
   });
 
   it('maxFixes가 0이면 첫 실패에서 바로 사람에게 넘긴다', () => {
-    expect(advance(initialState, fail('a'), 0).decision).toEqual({ kind: 'human', reason: 'max-fixes' });
+    expect(advance(initialState, 'a', 0).decision).toEqual({ kind: 'human', reason: 'max-fixes' });
   });
 });
 

@@ -12,22 +12,25 @@ describe('renderReport', () => {
       outcome: { kind: 'pass' },
       maxFixes: 3,
       runDir: '/r',
-      workerChanges: { files: ['src/a.ts'], diffPath: '/r/worker.diff' },
+      workerChanges: { files: ['src/a.ts'], diffPaths: ['/r/fix-1.diff'] },
     });
     expect(text).toContain('| 1 | 게이트 1회차 | test 실패 | 3.2s | - |');
     expect(text).toContain('| 2 | 수정 1회차 | 완료 | 1m 5s | 12.3k / 678 ($0.12) |');
     expect(text).toContain('| 3 | 게이트 2회차 | 모두 통과 | 4.0s | - |');
     expect(text).toContain('결과: 모든 게이트 통과 (종료 0)');
-    expect(text).toContain('- src/a.ts\ndiff: /r/worker.diff');
+    expect(text).toContain('- src/a.ts\ndiff: /r/fix-1.diff');
   });
 
   it('사람이 필요한 이유를 적는다', () => {
-    const base = { attempts: [], maxFixes: 3, runDir: '/r', workerChanges: null };
+    const base = { attempts: [], maxFixes: 3, runDir: '/r', workerChanges: { files: [], diffPaths: [] } };
     expect(renderReport({ ...base, outcome: { kind: 'human', reason: 'max-fixes' } })).toContain(
       '결과: 사람 필요, 수정 3회 뒤에도 실패 (종료 2)',
     );
     expect(renderReport({ ...base, outcome: { kind: 'human', reason: 'repeated-failure' } })).toContain(
       '같은 실패가 연달아 반복됨 (종료 2)',
+    );
+    expect(renderReport({ ...base, outcome: { kind: 'error', message: 'claude 실패' } })).toContain(
+      '결과: gateflow 오류, claude 실패 (종료 1)',
     );
   });
 });

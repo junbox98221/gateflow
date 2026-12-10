@@ -1,18 +1,27 @@
-import type { Decision, HumanReason } from './loop.ts';
+import { EXIT, type HumanReason } from './loop.ts';
 
 export type Attempt =
   | { kind: 'gates'; round: number; durationMs: number; passed: string[]; failed: string | null }
   | { kind: 'fix'; index: number; durationMs: number; inputTokens: number; outputTokens: number; costUsd: number };
 
-export type Outcome = Exclude<Decision, { kind: 'fix' }>;
+export type Outcome =
+  | { kind: 'pass' }
+  | { kind: 'human'; reason: HumanReason }
+  | { kind: 'error'; message: string };
+
+/** 수정 워커가 바꾼 파일과 수정 회차별 diff. 게이트가 쓴 파일은 들어가지 않는다. */
+export type WorkerChanges = { files: string[]; diffPaths: string[] };
+
+export function outcomeExitCode(outcome: Outcome): number {
+  return EXIT[outcome.kind];
+}
 
 export type RunReport = {
   attempts: Attempt[];
   outcome: Outcome;
   maxFixes: number;
   runDir: string;
-  /** 수정 워커가 바꾼 파일과 그 diff. 워커가 아무것도 바꾸지 않았으면 null */
-  workerChanges: { files: string[]; diffPath: string } | null;
+  workerChanges: WorkerChanges;
 };
 
 const REASONS: Record<HumanReason, (maxFixes: number) => string> = {
@@ -39,30 +48,37 @@ export function renderReport(report: RunReport): string {
     return `| ${index + 1} | ${cells.join(' | ')} |`;
   });
 
-  const outcome =
-    report.outcome.kind === 'pass'
-      ? '결과: 모든 게이트 통과 (종료 0)'
-      : `결과: 사람 필요, ${REASONS[report.outcome.reason](report.maxFixes)} (종료 2)`;
-
-  const changes = report.workerChanges
-    ? [
-        '',
-        '수정 워커가 바꾼 파일(자동으로 되돌리지 않음):',
-        ...report.workerChanges.files.map((file) => `- ${file}`),
-        `diff: ${report.workerChanges.diffPath}`,
-      ]
-    : [];
+  const changes =
+    report.workerChanges.files.length > 0
+      ? [
+          '',
+          '수정 워커가 바꾼 파일(자동으로 되돌리지 않음):',
+          ...report.workerChanges.files.map((file) => `- ${file}`),
+          ...report.workerChanges.diffPaths.map((path) => `diff: ${path}`),
+        ]
+      : [];
 
   return [
     '| # | 단계 | 결과 | 시간 | 토큰 입력/출력 (비용) |',
     '|---|---|---|---|---|',
     ...rows,
     '',
-    outcome,
+    describeOutcome(report.outcome, report.maxFixes),
     ...changes,
     `기록: ${report.runDir}`,
     '',
   ].join('\n');
+}
+
+function describeOutcome(outcome: Outcome, maxFixes: number): string {
+  switch (outcome.kind) {
+    case 'pass':
+      return `결과: 모든 게이트 통과 (종료 ${EXIT.pass})`;
+    case 'human':
+      return `결과: 사람 필요, ${REASONS[outcome.reason](maxFixes)} (종료 ${EXIT.human})`;
+    case 'error':
+      return `결과: gateflow 오류, ${outcome.message} (종료 ${EXIT.error})`;
+  }
 }
 
 export function formatDuration(ms: number): string {

@@ -8,7 +8,7 @@ const exec = promisify(execFile);
 
 async function git(args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
   try {
-    const { stdout } = await exec('git', args, { cwd, env: env ?? process.env, maxBuffer: 256 * 1024 * 1024 });
+    const { stdout } = await exec('git', ['-c', 'core.quotePath=false', ...args], { cwd, env: env ?? process.env, maxBuffer: 256 * 1024 * 1024 });
     return stdout;
   } catch (error) {
     const stderr = (error as { stderr?: string }).stderr?.trim();
@@ -54,7 +54,7 @@ export async function snapshotTree(root: string, indexPath: string): Promise<str
 export async function diffTrees(root: string, from: string, to: string): Promise<{ files: string[]; patch: string }> {
   const [names, patch] = await Promise.all([
     git(['diff', '--name-only', from, to], root),
-    git(['diff', from, to], root),
+    git(['diff', '--no-ext-diff', '--binary', from, to], root),
   ]);
   return { files: lines(names), patch };
 }
