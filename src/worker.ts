@@ -150,6 +150,8 @@ export async function runWorker(args: string[], prompt: string, cwd: string, out
       child.on('close', (exit) =>
         resolve({ code: exit, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }),
       );
+      // claude가 입력을 다 읽기 전에 끝나면 EPIPE가 난다. 종료 코드와 stderr로 판단하므로 무시한다.
+      child.stdin.on('error', () => {});
       child.stdin.end(prompt);
     },
   );

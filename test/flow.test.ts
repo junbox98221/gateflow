@@ -91,7 +91,7 @@ describe('gateflow 흐름', () => {
     expect(calls[0]!.prompt).toMatch(/원문 로그: .*round-1-check\.log/);
     expect(result.stdout).toContain('| 2 | 수정 1회차 | 완료 | 1.5s | 1.0k / 20 ($0.01) |');
     expect(result.stdout).toContain('| 3 | 게이트 2회차 | 모두 통과 |');
-    expect(result.stdout).toMatch(/수정 워커가 바꾼 파일\(자동으로 되돌리지 않음\):\n- fixed\.txt\ndiff: .*worker\.diff/);
+    expect(result.stdout).toMatch(/수정 워커가 바꾼 파일\(자동으로 되돌리지 않음\):\n- fixed\.txt\ndiff: .*fix-1\.diff/);
     // 원복하지 않는다
     expect(readFileSync(join(repo, 'fixed.txt'), 'utf8')).toBe('ok\n');
   });
@@ -111,6 +111,30 @@ describe('gateflow 흐름', () => {
     expect(calls[1]!.prompt).toContain('다시 실패했다');
     expect(result.stdout).toContain('결과: 사람 필요, 수정 3회 뒤에도 실패 (종료 2)');
     expect(result.stdout).toContain('- work.txt');
+  });
+
+  it('게이트가 쓴 파일은 워커가 바꾼 파일로 세지 않는다', () => {
+    writeConfig({
+      gates: [{ name: 'check', run: 'echo gen > generated.txt; test -f fixed.txt || { echo missing; exit 1; }' }],
+    });
+    const result = run({ FAKE_CLAUDE_ACTION: 'echo ok > fixed.txt' });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('- fixed.txt\n');
+    expect(result.stdout).not.toContain('generated.txt');
+  });
+
+  it('워커가 고친 뒤 다음 워커 실행이 실패해도 기록 표와 diff 경로를 남기고 종료 1', () => {
+    const counter = join(base, 'count');
+    writeConfig({ gates: [{ name: 'test', run: `echo x >> ${counter}; echo "attempt $(wc -l < ${counter})"; exit 1` }] });
+    const result = run({ FAKE_CLAUDE_ACTION: 'echo try >> 한글.txt', FAKE_CLAUDE_EXIT: '3', FAKE_CLAUDE_EXIT_FROM_CALL: '2' });
+
+    expect(result.code).toBe(1);
+    expect(claudeCalls()).toHaveLength(2);
+    expect(result.stdout).toContain('| 2 | 수정 1회차 | 완료 |');
+    expect(result.stdout).toContain('결과: gateflow 오류, claude가 종료 코드 3로 끝났습니다');
+    // 따옴표나 8진수로 바뀌지 않은 원래 파일 이름
+    expect(result.stdout).toContain('- 한글.txt\n');
+    expect(result.stdout).toMatch(/diff: .*fix-1\.diff\ndiff: .*fix-2\.diff/);
   });
 
   it('같은 실패가 연달아 나오면 상한 전에 종료 2', () => {

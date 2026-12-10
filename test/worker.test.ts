@@ -10,13 +10,20 @@ const config = parseConfig({
 });
 
 describe('workerArgs', () => {
-  it('dontAsk와 허용 목록으로 잠그고 권한 우회 플래그는 쓰지 않는다', () => {
-    const args = workerArgs(config, { id: 's1', resume: false });
-    expect(args).toEqual(expect.arrayContaining(['-p', '--permission-mode', 'dontAsk', '--model', 'sonnet', '--effort', 'medium']));
-    const joined = args.join(' ');
-    expect(joined).not.toMatch(/dangerously|bypassPermissions/);
-    const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--setting-sources'));
-    expect(allowed).toEqual([
+  it('dontAsk, 도구 제한, 허용 목록으로 잠그고 권한 우회 플래그는 쓰지 않는다', () => {
+    expect(workerArgs(config, { id: 's1', resume: false })).toEqual([
+      '-p',
+      '--output-format',
+      'json',
+      '--model',
+      'sonnet',
+      '--effort',
+      'medium',
+      '--permission-mode',
+      'dontAsk',
+      '--tools',
+      'Read,Edit,Write,Glob,Grep,Bash',
+      '--allowedTools',
       'Read',
       'Edit',
       'Write',
@@ -26,6 +33,11 @@ describe('workerArgs', () => {
       'Bash(git status:*)',
       'Bash(pnpm check:*)',
       'Bash(pnpm test:*)',
+      '--setting-sources',
+      'project',
+      '--strict-mcp-config',
+      '--session-id',
+      's1',
     ]);
   });
 
