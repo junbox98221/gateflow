@@ -64,6 +64,10 @@ const OUTPUT_RULES = `마지막 답은 JSON 스키마에 맞춰 낸다.
 - summary: 무엇을 바꿨는지 세 줄 이내.
 - undecided: 구현하다 새로 드러난, 사람이 정해야 할 결정. 없으면 빈 배열.
 - branch, commitTitle, prTitle, prBody: 저장소 문서(AGENTS.md, CLAUDE.md, CONTRIBUTING 등), PR 틀(.github/pull_request_template.md 등), 최근 \`git log\`의 관례를 따른다. 제목은 한 줄이다.
+- 저장소에 PR 틀이 없으면 prBody는 아래 세 절로 쓴다. 서론 없이 짧게 쓴다.
+  - \`## Summary\`: 변경의 요점을 가장 작은 그림 하나로 보인다(의사코드, 호출 트리, 파일 트리, Mermaid, diff 중 하나).
+  - \`## Evidence\`: 동작한다는 근거를 전후로 보인다(실패하다 통과하는 테스트, 명령 출력).
+  - \`## Merge Danger\`: \`**Door:**\` 되돌리기 쉬우면 two-way, 아니면 one-way. \`**Blast Radius:**\` 영향 범위를 한 단어로.
 - 이 작업을 돌리는 도구의 이름과 생성 서명(Generated with ..., Co-Authored-By 등)은 어디에도 쓰지 않는다.`;
 
 /** 구현 전 질문 확인의 결과. 파일을 고치기 전에 사람에게 물을 것만 낸다. */
