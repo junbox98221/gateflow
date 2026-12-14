@@ -2,7 +2,15 @@ import type { ClaudeResult } from './claude.ts';
 import { EXIT, type HumanReason } from './loop.ts';
 
 export type Attempt =
-  | { kind: 'gates'; round: number; durationMs: number; passed: string[]; failed: string | null }
+  | {
+      kind: 'gates';
+      round: number;
+      /** 표에 보일 단계 이름. 없으면 "게이트 N회차" */
+      label?: string;
+      durationMs: number;
+      passed: string[];
+      failed: string | null;
+    }
   | {
       kind: 'call';
       /** 표에 보일 단계 이름. 예: 수정 1회차, 구현, 리뷰 R1 */
@@ -72,7 +80,7 @@ export function renderAttempts(attempts: Attempt[]): string[] {
     const cells =
       attempt.kind === 'gates'
         ? [
-            `게이트 ${attempt.round}회차`,
+            attempt.label ?? `게이트 ${attempt.round}회차`,
             attempt.failed === null ? '모두 통과' : `${attempt.failed} 실패`,
             formatDuration(attempt.durationMs),
             '-',

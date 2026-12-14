@@ -1,6 +1,6 @@
 import { fenced } from './claude.ts';
 import type { Gate } from './config.ts';
-import { renderIssue, type Issue, type IssueComment } from './github.ts';
+import { renderIssue, renderReferences, type Issue, type IssueComment } from './github.ts';
 import { describeIssue, type ReviewIssue } from './review.ts';
 import { deniedRule, gateOrder } from './worker.ts';
 
@@ -62,37 +62,74 @@ function isOneLine(text: string): boolean {
 
 const OUTPUT_RULES = `마지막 답은 JSON 스키마에 맞춰 낸다.
 - summary: 무엇을 바꿨는지 세 줄 이내.
-- undecided: 이슈가 정하지 않아 사람이 정해야 할 결정. 추측해서 구현하지 말고 질문으로 적는다. 없으면 빈 배열.
+- undecided: 구현하다 새로 드러난, 사람이 정해야 할 결정. 없으면 빈 배열.
 - branch, commitTitle, prTitle, prBody: 저장소 문서(AGENTS.md, CLAUDE.md, CONTRIBUTING 등), PR 틀(.github/pull_request_template.md 등), 최근 \`git log\`의 관례를 따른다. 제목은 한 줄이다.
 - 이 작업을 돌리는 도구의 이름과 생성 서명(Generated with ..., Co-Authored-By 등)은 어디에도 쓰지 않는다.`;
 
-export function implementPrompt(issue: Issue, gates: Gate[], branchPrefix: string): string {
-  const prefix = branchPrefix === '' ? '' : ` 프로그램이 앞에 "${branchPrefix}"를 붙이므로 branch에는 넣지 않는다.`;
-  return `아래 GitHub 이슈를 이 저장소에 구현하라.
+/** 구현 전 질문 확인의 결과. 파일을 고치기 전에 사람에게 물을 것만 낸다. */
+export const QUESTIONS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['undecided'],
+  properties: {
+    undecided: { type: 'array', items: { type: 'string' }, description: '사람이 정해야 할 결정. 없으면 빈 배열' },
+  },
+};
 
-${renderIssue(issue)}
+export function parseQuestions(raw: unknown): string[] | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const undecided = (raw as { undecided?: unknown }).undecided;
+  return Array.isArray(undecided) && undecided.every((item) => typeof item === 'string') ? undecided : null;
+}
+
+/** 구현 전에 읽기만 하는 첫 호출. 같은 세션이 이어서 구현하므로, 여기서 읽은 내용은 구현에 그대로 쓰인다. */
+export function askPrompt(issue: Issue, references: Issue[]): string {
+  return `아래 GitHub 이슈를 이 저장소에 구현하기 전에, 사람이 정해야 할 결정이 있는지 확인하라. 이번 호출에서는 파일을 고치지 않는다.
+
+${renderIssue(issue)}${renderReferences(references)}
 
 순서:
-1. 저장소의 AGENTS.md·CLAUDE.md와 이슈가 가리키는 문서를 먼저 읽는다.
-2. 이슈가 요구하는 것만 바꾼다. 이슈와 관계없는 파일은 고치지 않는다.
-3. 끝나면 프로그램이 아래 게이트를 순서대로 돌린다. 끝내기 전에 직접 돌려 확인한다.
-${gateOrder(gates)}
+1. 저장소의 AGENTS.md·CLAUDE.md, 이슈와 참조 이슈가 가리키는 문서, 관련 코드를 읽는다.
+2. 이슈, 참조 이슈, 저장소 문서와 코드로 정할 수 없는 결정만 undecided에 질문으로 적는다.
 
-규칙:
-- ${deniedRule()} 커밋, 브랜치, PR은 프로그램이 만든다.
-- 패키지 설치가 필요하면 설치하지 말고 undecided에 적는다.
-
-${OUTPUT_RULES}${prefix}
+적지 않는 것:
+- 위 자료에서 답을 찾을 수 있는 것. 답을 찾았으면 그대로 따른다.
+- 저장소 관례대로 정하면 되는 사소한 것(문구, 간격, 이름).
+- 읽을 수 없는 외부 자료(디자인 도구 등) 그 자체. 그 자료 없이는 정할 수 없는 결정이 있을 때만 그 결정을 적는다.
 `;
 }
 
-export function answerPrompt(comments: IssueComment[]): string {
+function implementRules(gates: Gate[], branchPrefix: string): string {
+  const prefix = branchPrefix === '' ? '' : ` 프로그램이 앞에 "${branchPrefix}"를 붙이므로 branch에는 넣지 않는다.`;
+  return `구현 규칙:
+- 이슈가 요구하는 것만 바꾼다. 이슈와 관계없는 파일은 고치지 않는다.
+- 바꾼 부분과 관련된 테스트만 돌려 확인한다. 끝나면 프로그램이 아래 게이트를 모두 돌리고, 실패하면 따로 고친다.
+${gateOrder(gates)}
+- 바꾸지 않은 부분의 테스트가 실패하면 원인을 쫓지 않는다. 원래부터 실패하거나 흔들리는 테스트일 수 있다.
+- 의존성(node_modules 등)이나 환경 파일(.env 등)이 없으면 직접 만들거나 복사하지 말고 undecided에 적는다.
+- ${deniedRule()} 커밋, 브랜치, PR은 프로그램이 만든다.
+- 패키지 설치가 필요하면 설치하지 말고 undecided에 적는다.
+
+${OUTPUT_RULES}${prefix}`;
+}
+
+/** 질문 확인을 마친 같은 세션에 구현을 맡긴다. */
+export function implementPrompt(gates: Gate[], branchPrefix: string): string {
+  return `확인할 결정이 없다. 이제 이슈를 구현하라.
+
+${implementRules(gates, branchPrefix)}
+`;
+}
+
+export function answerPrompt(comments: IssueComment[], gates: Gate[], branchPrefix: string): string {
   const answers = comments.map((comment) => `@${comment.author}:\n${fenced(comment.body, 'markdown')}`).join('\n\n');
   return `이슈에 새 코멘트가 달렸다. 앞서 undecided로 남긴 결정에 대한 답이다.
 
 ${answers}
 
-답에 따라 구현을 마저 하고, 같은 형식의 JSON을 다시 낸다. 답이 정하지 않은 결정이 남았으면 undecided에 다시 적는다.
+답에 따라 구현하고 같은 형식의 JSON을 낸다. 답이 정하지 않은 결정이 남았으면 undecided에 다시 적는다.
+
+${implementRules(gates, branchPrefix)}
 `;
 }
 
@@ -102,7 +139,7 @@ export function revisePrompt(issues: ReviewIssue[]): string {
 
 ${list}
 
-지적과 관계없는 파일은 고치지 않는다. 고친 뒤 게이트를 직접 돌려 확인하고, 같은 형식의 JSON을 다시 낸다.
+지적과 관계없는 파일은 고치지 않는다. 고친 부분과 관련된 테스트만 돌려 확인하고, 같은 형식의 JSON을 다시 낸다.
 브랜치 이름과 제목은 바꿀 까닭이 없으면 그대로 둔다.
 `;
 }

@@ -20,11 +20,11 @@ export const DENIED_COMMANDS = [
   'rm -rf',
 ];
 
-/** 리뷰어가 Bash로 실행할 수 있는 명령. 읽기만 한다. */
-export const REVIEWER_COMMANDS = ['git diff', 'git log', 'git show'];
+/** 읽기만 하는 호출(질문 확인, 리뷰)이 Bash로 실행할 수 있는 명령. */
+export const READER_COMMANDS = ['git diff', 'git log', 'git show'];
 
 const EDITOR_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'];
-const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
+const READER_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
 
 /** 파일을 고치는 워커(구현·수정). 권한 우회 플래그는 쓰지 않는다. */
 export function editorArgs(role: Role, session: Session, schema?: object): string[] {
@@ -36,10 +36,11 @@ export function editorArgs(role: Role, session: Session, schema?: object): strin
   });
 }
 
-export function reviewerArgs(role: Role, session: Session, schema: object): string[] {
+/** 파일을 고치지 않는 호출(구현 전 질문 확인, 리뷰). */
+export function readerArgs(role: Role, session: Session, schema: object): string[] {
   return claudeArgs(role, session, {
-    tools: REVIEWER_TOOLS,
-    allowed: ['Read', 'Grep', 'Glob', ...REVIEWER_COMMANDS.map((command) => `Bash(${command}:*)`)],
+    tools: READER_TOOLS,
+    allowed: ['Read', 'Grep', 'Glob', ...READER_COMMANDS.map((command) => `Bash(${command}:*)`)],
     denied: [],
     schema,
   });
