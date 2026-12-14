@@ -82,13 +82,28 @@ describe('checkImplementerOutput', () => {
 });
 
 describe('composePrBody', () => {
-  const gates = [{ kind: 'gates' as const, round: 1, durationMs: 1000, passed: ['test'], failed: null }];
+  const passed = { kind: 'gates' as const, round: 1, durationMs: 1000, passed: ['test'], failed: null };
+  const gates = [{ before: 1 as const, attempts: [passed] }];
 
   it('이슈를 닫는 줄이 없으면 앞에 붙이고, 게이트 기록과 리뷰 결과를 끝에 붙인다', () => {
     const body = composePrBody('본문\n', 4, gates, [{ round: 1, verdict: 'changes', criteria: [met, unmet], issues: [issue('bug')] }]);
     expect(body).toMatch(/^Closes #4\n\n본문\n\n## 검사 기록\n/);
     expect(body).toContain('| 1 | 게이트 1회차 | 모두 통과 | 1.0s | - |');
     expect(body).toContain('## 리뷰\n\n- R1: changes (완료 조건 1/2)\n  - [bug] a.ts:3: s\n');
+    expect(body).not.toContain('<details>');
+  });
+
+  it('게이트 루프가 여럿이면 앞선 루프는 접고 마지막 루프를 펼친다', () => {
+    const failed = { ...passed, failed: 'test', passed: [] };
+    const loops = [
+      { before: 1 as const, attempts: [failed, { ...passed, round: 2 }] },
+      { before: 2 as const, attempts: [passed] },
+    ];
+    const body = composePrBody('본문', 4, loops, []);
+    expect(body).toContain(
+      '## 검사 기록\n\n<details>\n<summary>리뷰 R1 전 게이트 루프</summary>\n\n| # | 단계 | 결과 | 시간 | 토큰 입력/출력 (비용) |\n|---|---|---|---|---|\n| 1 | 게이트 1회차 | test 실패 |',
+    );
+    expect(body).toContain('| 2 | 게이트 2회차 | 모두 통과 | 1.0s | - |\n\n</details>\n\n**리뷰 R2 전 게이트 루프**\n\n| # |');
   });
 
   it('닫는 키워드가 이미 있으면 붙이지 않고, 다른 번호는 같은 이슈로 보지 않는다', () => {

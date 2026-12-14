@@ -98,8 +98,8 @@ export type TicketState = {
   reviewer: { sessionId: string; tree: string; issues: ReviewIssue[] } | null;
   /** 리뷰가 approve한 작업 트리. 커밋할 트리가 이와 다르면 다시 검사한다 */
   approvedTree: string | null;
-  /** PR 본문에 붙일 마지막 게이트 루프 기록과 리뷰 결과 */
-  gates: Attempt[];
+  /** PR 본문에 붙일 게이트 루프 기록과 리뷰 결과. 둘 다 리뷰 R1을 새로 시작할 때 비운다 */
+  gateLoops: GateLoop[];
   reviews: (Review & { round: Round })[];
 };
 
@@ -114,8 +114,26 @@ function countMet(criteria: CriterionCheck[] | undefined): string {
   return `${checks.filter((check) => check.met).length}/${checks.length}`;
 }
 
+/** 리뷰 R`before` 직전에 통과한 게이트 루프. 수정 워커 호출도 함께 담긴다 */
+export type GateLoop = { before: Round; attempts: Attempt[] };
+
+/** 루프가 하나면 표만 보인다. 여럿이면 마지막 루프를 펼치고 앞선 루프는 접는다 */
+function renderGateLoops(loops: GateLoop[]): string[] {
+  if (loops.length <= 1) return renderAttempts(loops[0]?.attempts ?? []);
+  const title = (loop: GateLoop) => `리뷰 R${loop.before} 전 게이트 루프`;
+  const last = loops.at(-1)!;
+  return [
+    ...loops
+      .slice(0, -1)
+      .flatMap((loop) => ['<details>', `<summary>${title(loop)}</summary>`, '', ...renderAttempts(loop.attempts), '', '</details>', '']),
+    `**${title(last)}**`,
+    '',
+    ...renderAttempts(last.attempts),
+  ];
+}
+
 /** PR 본문: 워커가 쓴 본문에 이슈를 닫는 줄이 없으면 붙이고, 게이트 기록과 리뷰 결과를 끝에 덧붙인다. */
-export function composePrBody(body: string, issue: number, gates: Attempt[], reviews: TicketState['reviews']): string {
+export function composePrBody(body: string, issue: number, loops: GateLoop[], reviews: TicketState['reviews']): string {
   const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #${issue}\\b`, 'i').test(body)
     ? body.trim()
     : `Closes #${issue}\n\n${body.trim()}`;
@@ -123,7 +141,7 @@ export function composePrBody(body: string, issue: number, gates: Attempt[], rev
     `- R${review.round}: ${review.verdict} (완료 조건 ${countMet(review.criteria)})`,
     ...review.issues.map((issue) => `  - ${describeIssue(issue)}`),
   ]);
-  return [closes, '', '## 검사 기록', '', ...renderAttempts(gates), '', '## 리뷰', '', ...reviewLines, ''].join('\n');
+  return [closes, '', '## 검사 기록', '', ...renderGateLoops(loops), '', '## 리뷰', '', ...reviewLines, ''].join('\n');
 }
 
 export async function runTicket(issueNumber: number, options: { restart: boolean; log: (line: string) => void }): Promise<number> {
@@ -206,7 +224,7 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
       implementer: null,
       reviewer: null,
       approvedTree: null,
-      gates: [],
+      gateLoops: [],
       reviews: [],
     };
   }
@@ -410,7 +428,9 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
       beforeWorker: () => (spent() > config.maxCostUsd ? 'cost-limit' : null),
     });
     if (result.kind === 'pass') {
-      state.gates = attempts.slice(first);
+      // 이 필드가 생기기 전의 state.json에는 gateLoops가 없다
+      const earlier = phase.review === 1 ? [] : (state.gateLoops ?? []);
+      state.gateLoops = [...earlier, { before: phase.review, attempts: attempts.slice(first) }];
       return { next: { at: 'review', round: phase.review } };
     }
     if (result.reason === 'cost-limit') return { stop: 'cost-limit', detail: [`$${spent().toFixed(2)} > maxCostUsd $${config.maxCostUsd}`], resume: phase };
@@ -485,7 +505,7 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     let url = await findPr(root, branch);
     if (!url) {
       const bodyPath = join(runDir, 'pr-body.md');
-      await writeFile(bodyPath, composePrBody(output.prBody, issueNumber, state.gates, state.reviews));
+      await writeFile(bodyPath, composePrBody(output.prBody, issueNumber, state.gateLoops ?? [], state.reviews));
       url = await createPr(root, { title: output.prTitle, bodyPath, base: state.base.branch, head: branch });
     }
     log(`PR: ${url}`);
