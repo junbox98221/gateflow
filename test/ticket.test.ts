@@ -84,7 +84,7 @@ const output = (extra: Record<string, unknown> = {}) => ({
   undecided: [],
   branch: 'feat/feature-file',
   commitTitle: 'feat: feature 파일 추가',
-  prTitle: 'feat: feature 파일 추가',
+  prTitle: 'feat: 기능 추가',
   prBody: '## Summary\n\nfeature.txt를 만든다',
   ...extra,
 });
@@ -150,7 +150,7 @@ describe('gateflow ticket', () => {
     expect(git(origin, 'rev-parse', 'me/feat/feature-file')).toBe(git(repo, 'rev-parse', 'HEAD'));
 
     const create = ghCalls().find((call) => call.args[1] === 'create')!;
-    expect(option(create.args, '--title')).toBe('feat: feature 파일 추가');
+    expect(option(create.args, '--title')).toBe('feat: 기능 추가');
     expect(option(create.args, '--base')).toBe('main');
     expect(option(create.args, '--head')).toBe('me/feat/feature-file');
     expect(option(create.args, '--assignee')).toBe('@me');
@@ -175,6 +175,24 @@ describe('gateflow ticket', () => {
     const again = ticket([ask, implement, approve]);
     expect(again.code).toBe(0);
     expect(again.stdout).toContain('| 1 | 시작 게이트 | 모두 통과 |');
+  });
+
+  it('시작 게이트에서 멈춘 뒤 기본 브랜치가 앞서 나가면 다시 실행할 때 새 기본 브랜치 위에서 시작한다', () => {
+    writeConfig({ gates: [{ name: 'env', run: 'test -e .env' }] });
+    writeFileSync(join(repo, '.git', 'info', 'exclude'), '.env\n');
+    expect(ticket([ask, implement, approve]).code).toBe(1);
+
+    // 그사이 다른 PR이 기본 브랜치에 병합됐다
+    const other = join(base, 'other');
+    git(base, 'clone', '-q', origin, other);
+    writeFileSync(join(other, 'app.txt'), 'v2\n');
+    git(other, 'commit', '-q', '-am', 'v2');
+    git(other, 'push', '-q', 'origin', 'main');
+
+    writeFileSync(join(repo, '.env'), 'X=1\n');
+    const again = ticket([ask, implement, approve]);
+    expect(again.code).toBe(0);
+    expect(git(repo, 'rev-parse', 'HEAD~1')).toBe(git(origin, 'rev-parse', 'main'));
   });
 
   it('시작 게이트가 작업 트리를 바꾸면 워커를 부르지 않고 종료 1', () => {

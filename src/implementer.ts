@@ -37,7 +37,7 @@ export const IMPLEMENTER_SCHEMA = {
 export type Checked = { kind: 'ok'; output: ImplementerOutput } | { kind: 'problems'; problems: string[] };
 
 /** 구현 워커의 구조화 결과를 검사한다. 브랜치 이름이 git 규칙에 맞는지는 git에 물어야 하므로 호출한 쪽이 본다. */
-export function checkImplementerOutput(raw: unknown): Checked {
+export function checkImplementerOutput(raw: unknown, issueTitle: string): Checked {
   if (typeof raw !== 'object' || raw === null) return { kind: 'problems', problems: ['구조화 결과(JSON)가 없다'] };
   const value = raw as Record<string, unknown>;
   const missing: string[] = FIELDS.filter((field) => typeof value[field] !== 'string');
@@ -49,7 +49,13 @@ export function checkImplementerOutput(raw: unknown): Checked {
   const problems = (['commitTitle', 'prTitle'] as const)
     .filter((field) => !isOneLine(output[field]))
     .map((field) => `${field}는 빈칸이 아닌 한 줄이어야 한다`);
+  if (problems.length === 0 && !output.prTitle.includes(issueTitle)) problems.push(prTitleProblem(issueTitle));
   return problems.length > 0 ? { kind: 'problems', problems } : { kind: 'ok', output };
+}
+
+/** 이슈를 닫는 PR은 이슈 제목을 그대로 쓴다. 워커가 제목을 새로 지으면 이슈와 PR 목록을 맞춰 읽기 어렵다. */
+function prTitleProblem(issueTitle: string): string {
+  return `prTitle에 이슈 제목 "${issueTitle}"를 그대로 넣는다(예: \`feat: ${issueTitle}\`)`;
 }
 
 export function branchProblem(branch: string): string {
@@ -64,6 +70,7 @@ const OUTPUT_RULES = `마지막 답은 JSON 스키마에 맞춰 낸다.
 - summary: 무엇을 바꿨는지 세 줄 이내.
 - undecided: 구현하다 새로 드러난, 사람이 정해야 할 결정. 없으면 빈 배열.
 - branch, commitTitle, prTitle, prBody: 저장소 문서(AGENTS.md, CLAUDE.md, CONTRIBUTING 등), PR 틀(.github/pull_request_template.md 등), 최근 \`git log\`의 관례를 따른다. 제목은 한 줄이다.
+- prTitle에는 이슈 제목을 고치지 않고 그대로 넣는다. 접두어(\`feat: \` 등)는 관례대로 붙인다.
 - 저장소에 PR 틀이 없으면 prBody는 아래 세 절로 쓴다. 서론 없이 짧게 쓴다.
   - \`## Summary\`: 변경의 요점을 가장 작은 그림 하나로 보인다(의사코드, 호출 트리, 파일 트리, Mermaid, diff 중 하나).
   - \`## Evidence\`: 동작한다는 근거를 전후로 보인다(실패하다 통과하는 테스트, 명령 출력).
