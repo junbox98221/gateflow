@@ -267,7 +267,9 @@ describe('gateflow ticket', () => {
     expect(r2!.prompt).toContain('+fixed');
     expect(r2!.prompt).not.toContain('+hi');
     expect(result.stdout).toMatch(/\| 5 \| 리뷰 R1 \| changes \|[\s\S]*\| 7 \| 게이트 1회차 \| 모두 통과 \|[\s\S]*\| 8 \| 리뷰 R2 \| approve \|/);
-    expect(ghCalls().find((call) => call.args[1] === 'create')!.body).toContain('- R1: changes (완료 조건 0/1)\n  - [spec_miss]');
+    const body = ghCalls().find((call) => call.args[1] === 'create')!.body!;
+    expect(body).toContain('- R1: changes (완료 조건 0/1)\n  - [spec_miss]');
+    expect(body).toMatch(/<summary>리뷰 R1 전 게이트 루프<\/summary>[\s\S]*<\/details>\n\n\*\*리뷰 R2 전 게이트 루프\*\*/);
     // 이어 쓴 세션의 누적 비용을 두 번 세지 않는다
     expect(result.stdout).toContain('비용 합계: $0.05');
     expect(result.stdout).toContain('| 6 | 리뷰 반영 | 완료 | 1.5s | 1.0k / 20 ($0.01) |');
