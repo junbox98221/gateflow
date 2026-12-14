@@ -166,7 +166,9 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
 
   let outcome: Outcome;
   try {
-    if (!state) {
+    if (!state || state.phase.at === 'baseline') {
+      // 시작 게이트를 넘기 전에 멈췄으면 워커가 한 일이 없다. 그사이 기본 브랜치와 이슈가 바뀌었을 수 있으니 새로 시작한다.
+      if (state) log('시작 게이트를 넘지 못한 앞선 실행을 버리고 새로 시작합니다');
       state = await start();
       await save();
     } else if (state.stopped) {
@@ -302,8 +304,8 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     return callClaude(state, { label, name: 'implementer', args: editorArgs(config.implementer, session, IMPLEMENTER_SCHEMA), prompt });
   }
 
-  async function check(raw: unknown): Promise<Checked> {
-    const checked = checkImplementerOutput(raw);
+  async function check(state: TicketState, raw: unknown): Promise<Checked> {
+    const checked = checkImplementerOutput(raw, state.issue.title);
     if (checked.kind === 'ok' && !(await isValidBranchName(root, config.branchPrefix + checked.output.branch))) {
       return { kind: 'problems', problems: [branchProblem(config.branchPrefix + checked.output.branch)] };
     }
@@ -312,7 +314,7 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
 
   /** 구현 워커의 결과를 받아들인다. 형식이 틀리면 같은 세션에 `retries`번까지 되묻는다. */
   async function accept(state: TicketState, result: ClaudeResult, review: Round, retries = 1): Promise<Step> {
-    const checked = await check(result.structured);
+    const checked = await check(state, result.structured);
     if (checked.kind === 'problems') {
       const resume: Phase = { at: 'rename', review, problems: checked.problems };
       if (retries === 0) return { stop: 'invalid-output', detail: checked.problems, resume };

@@ -62,19 +62,26 @@ describe('parseReview', () => {
 });
 
 describe('checkImplementerOutput', () => {
-  const valid = { summary: 's', undecided: [], branch: 'b', commitTitle: 'c', prTitle: 'p', prBody: '' };
+  const valid = { summary: 's', undecided: [], branch: 'b', commitTitle: 'c', prTitle: 'feat: 기능 추가', prBody: '' };
 
   it('필드가 모두 있고 제목이 한 줄이면 받는다', () => {
-    expect(checkImplementerOutput(valid)).toEqual({ kind: 'ok', output: valid });
+    expect(checkImplementerOutput(valid, '기능 추가')).toEqual({ kind: 'ok', output: valid });
+  });
+
+  it('PR 제목에 이슈 제목이 그대로 없으면 문제로 돌려준다', () => {
+    expect(checkImplementerOutput({ ...valid, prTitle: 'feat: 기능 파일을 더함' }, '기능 추가')).toEqual({
+      kind: 'problems',
+      problems: ['prTitle에 이슈 제목 "기능 추가"를 그대로 넣는다(예: `feat: 기능 추가`)'],
+    });
   });
 
   it('빠진 필드, 여러 줄이거나 빈 제목을 문제로 돌려준다', () => {
-    expect(checkImplementerOutput(null)).toEqual({ kind: 'problems', problems: ['구조화 결과(JSON)가 없다'] });
-    expect(checkImplementerOutput({ ...valid, branch: undefined, undecided: 'x' })).toEqual({
+    expect(checkImplementerOutput(null, '기능 추가')).toEqual({ kind: 'problems', problems: ['구조화 결과(JSON)가 없다'] });
+    expect(checkImplementerOutput({ ...valid, branch: undefined, undecided: 'x' }, '기능 추가')).toEqual({
       kind: 'problems',
       problems: ['필드가 없거나 형식이 틀렸다: branch, undecided'],
     });
-    expect(checkImplementerOutput({ ...valid, commitTitle: 'a\nb', prTitle: ' ' })).toEqual({
+    expect(checkImplementerOutput({ ...valid, commitTitle: 'a\nb', prTitle: ' ' }, '기능 추가')).toEqual({
       kind: 'problems',
       problems: ['commitTitle는 빈칸이 아닌 한 줄이어야 한다', 'prTitle는 빈칸이 아닌 한 줄이어야 한다'],
     });
