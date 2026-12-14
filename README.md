@@ -118,6 +118,7 @@ node <gateflow 경로>/src/cli.ts ticket <이슈 번호>
 {
   "summary": "무엇을 바꿨는지",
   "undecided": ["이슈가 정하지 않아 사람이 정해야 할 결정"],
+  "humanTodos": ["병합·배포 전에 사람이 할 일"],
   "branch": "ticket-to-pr",
   "commitTitle": "...",
   "prTitle": "...",
@@ -125,6 +126,7 @@ node <gateflow 경로>/src/cli.ts ticket <이슈 번호>
 }
 ```
 
+- `undecided`가 있으면 종료 2로 멈추고, `humanTodos`는 멈추지 않습니다. `humanTodos`는 PR 본문의 `## 병합 전에 할 일`에 체크박스로 들어가고 출력에도 `병합 전에 할 일:`로 남습니다. 배포 환경 변수처럼 정할 것은 없고 사람 손만 필요한 일로 멈췄다가 다시 실행하는 일을 줄입니다.
 - `prTitle`에 이슈 제목이 그대로 들어 있지 않으면 형식 오류로 보고 같은 세션에 한 번 되묻습니다. 접두어(`feat: ` 등)는 저장소 관례대로 붙입니다.
 
 ### 리뷰 판정
@@ -145,7 +147,7 @@ node <gateflow 경로>/src/cli.ts ticket <이슈 번호>
 
 ### 멈춘 뒤 다시 실행
 
-진행 상태는 `<워크트리의 git 디렉터리>/gateflow/issue-<번호>/state.json`에 둡니다.
+진행 상태는 `<워크트리의 git 디렉터리>/gateflow/issue-<번호>/state.json`에 둡니다. 실행 중에는 같은 폴더의 `lock`에 프로세스 번호를 적어, 같은 이슈를 동시에 돌리려 하면 종료 1로 멈춥니다. 잠금을 남긴 프로세스가 이미 죽었으면 잠금을 치우고 진행합니다.
 
 | 멈춘 이유 | 사람이 할 일 | 다시 실행하면 |
 |---|---|---|

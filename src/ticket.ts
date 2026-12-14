@@ -133,7 +133,13 @@ function renderGateLoops(loops: GateLoop[]): string[] {
 }
 
 /** PR 본문: 워커가 쓴 본문에 이슈를 닫는 줄이 없으면 붙이고, 게이트 기록과 리뷰 결과를 끝에 덧붙인다. */
-export function composePrBody(body: string, issue: number, loops: GateLoop[], reviews: TicketState['reviews']): string {
+export function composePrBody(
+  body: string,
+  issue: number,
+  loops: GateLoop[],
+  reviews: TicketState['reviews'],
+  humanTodos: string[] = [],
+): string {
   const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #${issue}\\b`, 'i').test(body)
     ? body.trim()
     : `Closes #${issue}\n\n${body.trim()}`;
@@ -141,10 +147,56 @@ export function composePrBody(body: string, issue: number, loops: GateLoop[], re
     `- R${review.round}: ${review.verdict} (완료 조건 ${countMet(review.criteria)})`,
     ...review.issues.map((issue) => `  - ${describeIssue(issue)}`),
   ]);
-  return [closes, '', '## 검사 기록', '', ...renderGateLoops(loops), '', '## 리뷰', '', ...reviewLines, ''].join('\n');
+  const todos = humanTodos.length > 0 ? ['## 병합 전에 할 일', '', ...humanTodos.map((todo) => `- [ ] ${todo}`), ''] : [];
+  return [closes, '', ...todos, '## 검사 기록', '', ...renderGateLoops(loops), '', '## 리뷰', '', ...reviewLines, ''].join('\n');
 }
 
-export async function runTicket(issueNumber: number, options: { restart: boolean; log: (line: string) => void }): Promise<number> {
+type TicketOptions = { restart: boolean; log: (line: string) => void };
+
+/** 같은 이슈를 두 실행이 동시에 돌면 상태 파일과 작업 트리를 함께 고치므로, 이슈마다 잠금 파일로 하나만 돌린다. */
+export async function runTicket(issueNumber: number, options: TicketOptions): Promise<number> {
+  const repo = await findRepo(process.cwd());
+  const dir = join(repo.gitDir, 'gateflow', `issue-${issueNumber}`);
+  await mkdir(dir, { recursive: true });
+  const lock = join(dir, 'lock');
+  await acquireLock(lock, issueNumber);
+  try {
+    return await runUnlocked(issueNumber, options);
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+async function acquireLock(path: string, issueNumber: number): Promise<void> {
+  for (;;) {
+    try {
+      await writeFile(path, String(process.pid), { flag: 'wx' });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const pid = Number(await readFile(path, 'utf8').catch(() => ''));
+    if (isAlive(pid)) {
+      throw new GateflowError(
+        `이슈 #${issueNumber}를 이미 다른 gateflow가 돌리고 있습니다(pid ${pid}). 끝나기를 기다리거나 그 프로세스를 멈춘 뒤 다시 실행하세요`,
+      );
+    }
+    // 강제로 끝난 실행이 남긴 잠금이다
+    await rm(path, { force: true });
+  }
+}
+
+function isAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function runUnlocked(issueNumber: number, options: TicketOptions): Promise<number> {
   const { log } = options;
   const repo = await findRepo(process.cwd());
   const root = repo.root;
@@ -507,10 +559,12 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     let url = await findPr(root, branch);
     if (!url) {
       const bodyPath = join(runDir, 'pr-body.md');
-      await writeFile(bodyPath, composePrBody(output.prBody, issueNumber, state.gateLoops ?? [], state.reviews));
+      // 이 칸이 생기기 전에 저장한 상태 파일에는 humanTodos가 없다
+      await writeFile(bodyPath, composePrBody(output.prBody, issueNumber, state.gateLoops ?? [], state.reviews, output.humanTodos ?? []));
       url = await createPr(root, { title: output.prTitle, bodyPath, base: state.base.branch, head: branch });
     }
     log(`PR: ${url}`);
+    for (const todo of output.humanTodos ?? []) log(`병합 전에 할 일: ${todo}`);
     return { next: { at: 'done', url } };
   }
 

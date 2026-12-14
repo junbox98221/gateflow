@@ -8,6 +8,8 @@ import { deniedRule, gateOrder } from './worker.ts';
 export type ImplementerOutput = {
   summary: string;
   undecided: string[];
+  /** 구현은 끝났고 병합·배포 전에 사람이 할 일. 실행을 멈추지 않고 PR 본문에 남긴다 */
+  humanTodos: string[];
   branch: string;
   commitTitle: string;
   prTitle: string;
@@ -19,13 +21,18 @@ const FIELDS = ['summary', 'branch', 'commitTitle', 'prTitle', 'prBody'] as cons
 export const IMPLEMENTER_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: [...FIELDS, 'undecided'],
+  required: [...FIELDS, 'undecided', 'humanTodos'],
   properties: {
     summary: { type: 'string', description: '무엇을 바꿨는지' },
     undecided: {
       type: 'array',
       items: { type: 'string' },
       description: '이슈가 정하지 않아 사람이 정해야 할 결정. 없으면 빈 배열',
+    },
+    humanTodos: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '구현은 끝났고 병합·배포 전에 사람이 할 일. 없으면 빈 배열',
     },
     branch: { type: 'string', description: '브랜치 이름(접두사 제외)' },
     commitTitle: { type: 'string', description: '커밋 제목 한 줄' },
@@ -41,8 +48,10 @@ export function checkImplementerOutput(raw: unknown, issueTitle: string): Checke
   if (typeof raw !== 'object' || raw === null) return { kind: 'problems', problems: ['구조화 결과(JSON)가 없다'] };
   const value = raw as Record<string, unknown>;
   const missing: string[] = FIELDS.filter((field) => typeof value[field] !== 'string');
-  const undecided = value.undecided;
-  if (!Array.isArray(undecided) || !undecided.every((item) => typeof item === 'string')) missing.push('undecided');
+  for (const field of ['undecided', 'humanTodos'] as const) {
+    const list = value[field];
+    if (!Array.isArray(list) || !list.every((item) => typeof item === 'string')) missing.push(field);
+  }
   if (missing.length > 0) return { kind: 'problems', problems: [`필드가 없거나 형식이 틀렸다: ${missing.join(', ')}`] };
 
   const output = value as ImplementerOutput;
@@ -68,7 +77,8 @@ function isOneLine(text: string): boolean {
 
 const OUTPUT_RULES = `마지막 답은 JSON 스키마에 맞춰 낸다.
 - summary: 무엇을 바꿨는지 세 줄 이내.
-- undecided: 구현하다 새로 드러난, 사람이 정해야 할 결정. 없으면 빈 배열.
+- undecided: 구현하다 새로 드러난, 사람이 정해야 할 결정. 답에 따라 코드가 달라지는 것만 적는다. 없으면 빈 배열.
+- humanTodos: 코드는 그대로이고 병합·배포 전에 사람이 할 일(배포 환경 변수 넣기, 백엔드 요청, 외부 설정). 실행을 멈추지 않고 PR 본문에 체크박스로 들어간다. 코드가 달라질 여지가 조금이라도 있으면 undecided에 적는다. 없으면 빈 배열.
 - branch, commitTitle, prTitle, prBody: 저장소 문서(AGENTS.md, CLAUDE.md, CONTRIBUTING 등), PR 틀(.github/pull_request_template.md 등), 최근 \`git log\`의 관례를 따른다. 제목은 한 줄이다.
 - prTitle에는 이슈 제목을 고치지 않고 그대로 넣는다. 접두어(\`feat: \` 등)는 관례대로 붙인다.
 - 저장소에 PR 틀이 없으면 prBody는 아래 세 절로 쓴다. 서론 없이 짧게 쓴다.

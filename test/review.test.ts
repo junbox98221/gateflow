@@ -62,7 +62,7 @@ describe('parseReview', () => {
 });
 
 describe('checkImplementerOutput', () => {
-  const valid = { summary: 's', undecided: [], branch: 'b', commitTitle: 'c', prTitle: 'feat: 기능 추가', prBody: '' };
+  const valid = { summary: 's', undecided: [], humanTodos: [], branch: 'b', commitTitle: 'c', prTitle: 'feat: 기능 추가', prBody: '' };
 
   it('필드가 모두 있고 제목이 한 줄이면 받는다', () => {
     expect(checkImplementerOutput(valid, '기능 추가')).toEqual({ kind: 'ok', output: valid });
@@ -111,6 +111,12 @@ describe('composePrBody', () => {
       '## 검사 기록\n\n<details>\n<summary>리뷰 R1 전 게이트 루프</summary>\n\n| # | 단계 | 결과 | 시간 | 토큰 입력/출력 (비용) |\n|---|---|---|---|---|\n| 1 | 게이트 1회차 | test 실패 |',
     );
     expect(body).toContain('| 2 | 게이트 2회차 | 모두 통과 | 1.0s | - |\n\n</details>\n\n**리뷰 R2 전 게이트 루프**\n\n| # |');
+  });
+
+  it('병합 전에 사람이 할 일이 있으면 본문 끝, 검사 기록 앞에 체크박스로 붙인다', () => {
+    const body = composePrBody('본문', 4, [], [], ['Vercel에 X를 넣는다']);
+    expect(body).toContain('본문\n\n## 병합 전에 할 일\n\n- [ ] Vercel에 X를 넣는다\n\n## 검사 기록');
+    expect(composePrBody('본문', 4, [], [], [])).not.toContain('병합 전에 할 일');
   });
 
   it('닫는 키워드가 이미 있으면 붙이지 않고, 다른 번호는 같은 이슈로 보지 않는다', () => {
