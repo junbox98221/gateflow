@@ -1,19 +1,34 @@
-import { fenced, REVIEWER_COMMANDS } from './claude.ts';
-import { renderIssue, type Issue } from './github.ts';
+import { fenced, READER_COMMANDS } from './claude.ts';
+import { renderIssue, renderReferences, withoutFences, type Issue } from './github.ts';
 
 export const CATEGORIES = ['spec_miss', 'bug', 'out_of_scope'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 export type ReviewIssue = { file: string; line: number | null; category: Category; summary: string };
-export type Review = { verdict: 'approve' | 'changes'; issues: ReviewIssue[] };
+/** 완료 조건 하나에 대한 판정. evidence는 조건을 채우는(또는 못 채우는) 코드의 `파일:줄`이다 */
+export type CriterionCheck = { criterion: string; met: boolean; evidence: string };
+export type Review = { verdict: 'approve' | 'changes'; criteria: CriterionCheck[]; issues: ReviewIssue[] };
 export type Round = 1 | 2;
 
 export const REVIEW_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['verdict', 'issues'],
+  required: ['verdict', 'criteria', 'issues'],
   properties: {
     verdict: { enum: ['approve', 'changes'] },
+    criteria: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['criterion', 'met', 'evidence'],
+        properties: {
+          criterion: { type: 'string' },
+          met: { type: 'boolean' },
+          evidence: { type: 'string', description: '확인한 코드의 파일:줄' },
+        },
+      },
+    },
     issues: {
       type: 'array',
       items: {
@@ -31,13 +46,25 @@ export const REVIEW_SCHEMA = {
   },
 };
 
+/** 이슈 본문의 체크박스 줄(`- [ ] ...`). 리뷰어는 이 조건마다 판정을 내야 한다. */
+export function acceptanceCriteria(body: string): string[] {
+  return [...withoutFences(body).matchAll(/^\s*[-*] \[[ xX]\] (.+?)\s*$/gm)].map((match) => match[1]!);
+}
+
 /** 스키마를 통과했다고 믿지 않고 코드에서 다시 확인한다. 맞지 않으면 null. */
 export function parseReview(raw: unknown): Review | null {
   if (typeof raw !== 'object' || raw === null) return null;
-  const value = raw as { verdict?: unknown; issues?: unknown };
+  const value = raw as { verdict?: unknown; criteria?: unknown; issues?: unknown };
   if (value.verdict !== 'approve' && value.verdict !== 'changes') return null;
+  if (!Array.isArray(value.criteria) || !value.criteria.every(isCriterionCheck)) return null;
   if (!Array.isArray(value.issues) || !value.issues.every(isReviewIssue)) return null;
-  return { verdict: value.verdict, issues: value.issues };
+  return { verdict: value.verdict, criteria: value.criteria, issues: value.issues };
+}
+
+function isCriterionCheck(raw: unknown): raw is CriterionCheck {
+  if (typeof raw !== 'object' || raw === null) return false;
+  const check = raw as Record<string, unknown>;
+  return typeof check.criterion === 'string' && typeof check.met === 'boolean' && typeof check.evidence === 'string';
 }
 
 function isReviewIssue(raw: unknown): raw is ReviewIssue {
@@ -57,13 +84,24 @@ export type ReviewDecision =
   | { kind: 'human'; reason: 'review-invalid' | 'out-of-scope' | 'review-changes' };
 
 /**
- * 판정 규칙. 통과라면서 지적을 남기거나 수정 요청이라면서 지적이 없으면 모순이라 믿지 않는다.
+ * 판정 규칙. 다음은 모순이라 믿지 않는다.
+ * - 통과라면서 지적을 남기거나, 수정 요청이라면서 지적이 없다
+ * - 완료 조건 판정이 없거나, 이슈의 체크박스 수(`expected`)와 다르거나, 근거가 비었다
+ * - 채우지 못한 조건이 있는데 통과라고 한다
  * 범위 밖 변경은 워커에게 돌려보내지 않고 사람에게 넘긴다. 수정은 한 번만 맡긴다.
  */
-export function judgeReview(review: Review, round: Round): ReviewDecision {
-  if ((review.verdict === 'approve') !== (review.issues.length === 0)) return { kind: 'human', reason: 'review-invalid' };
+export function judgeReview(review: Review, round: Round, expected: number): ReviewDecision {
+  const approve = review.verdict === 'approve';
+  const criteriaInvalid =
+    review.criteria.length === 0 ||
+    (expected > 0 && review.criteria.length !== expected) ||
+    review.criteria.some((check) => check.evidence.trim() === '');
+  const unmet = review.criteria.some((check) => !check.met);
+  if (approve !== (review.issues.length === 0) || criteriaInvalid || (approve && unmet)) {
+    return { kind: 'human', reason: 'review-invalid' };
+  }
   if (review.issues.some((issue) => issue.category === 'out_of_scope')) return { kind: 'human', reason: 'out-of-scope' };
-  if (review.verdict === 'approve') return { kind: 'approve' };
+  if (approve) return { kind: 'approve' };
   return round === 1 ? { kind: 'revise', issues: review.issues } : { kind: 'human', reason: 'review-changes' };
 }
 
@@ -71,7 +109,18 @@ export function describeIssue(issue: ReviewIssue): string {
   return `[${issue.category}] ${issue.file}${issue.line === null ? '' : `:${issue.line}`}: ${issue.summary}`;
 }
 
-const VERDICT_RULES = `판정 기준:
+function criteriaRules(criteria: string[]): string {
+  const list =
+    criteria.length > 0
+      ? `완료 조건(이 순서대로 하나씩 criteria에 판정한다):\n${criteria.map((criterion, index) => `${index + 1}. ${criterion}`).join('\n')}`
+      : '이슈에 체크박스 완료 조건이 없다. 이슈와 참조 이슈에서 완료 조건을 뽑아 criteria에 하나씩 판정한다.';
+  return `${list}
+
+조건마다 그 조건을 채우는 코드를 실제로 열어 확인하고, evidence에 \`파일:줄\`을 적는다. diff만 보고 판정하지 않는다.
+채우지 못한 조건은 met을 false로 하고 spec_miss 지적을 남긴다.`;
+}
+
+const VERDICT_RULES = `지적 기준:
 - spec_miss: 이슈가 요구한 것을 빠뜨리거나 어겼다.
 - bug: 변경이 틀린 동작을 만든다. 실제로 틀리는 입력이나 상황을 summary에 적는다.
 - out_of_scope: 이슈와 관계없는 파일이나 동작을 바꿨다.
@@ -79,21 +128,23 @@ const VERDICT_RULES = `판정 기준:
 - 지적이 없으면 verdict는 approve, issues는 빈 배열이다. 지적이 하나라도 있으면 changes다.
 - line은 지적한 줄 번호이고, 특정 줄이 없으면 null이다.`;
 
-export function reviewPrompt(issue: Issue, baseRef: string, diff: string): string {
+export function reviewPrompt(issue: Issue, references: Issue[], baseRef: string, diff: string): string {
   return `아래 GitHub 이슈를 구현한 변경을 리뷰하라. 파일은 고치지 않는다.
 
-${renderIssue(issue)}
+${renderIssue(issue)}${renderReferences(references)}
 
 기본 브랜치(${baseRef}) 대비 변경(새 파일 포함):
 ${fenced(diff, 'diff')}
 
-주변 코드는 Read, Grep, Glob과 ${REVIEWER_COMMANDS.join(', ')}로 읽을 수 있다.
+주변 코드는 Read, Grep, Glob과 ${READER_COMMANDS.join(', ')}로 읽을 수 있다.
+
+${criteriaRules(acceptanceCriteria(issue.body))}
 
 ${VERDICT_RULES}
 `;
 }
 
-export function rereviewPrompt(previous: ReviewIssue[], diff: string): string {
+export function rereviewPrompt(issue: Issue, previous: ReviewIssue[], diff: string): string {
   return `구현 워커가 지적을 반영했다. 지난 리뷰 뒤 바뀐 부분은 아래와 같다.
 
 지난 지적:
@@ -103,6 +154,8 @@ ${previous.map((issue) => `- ${describeIssue(issue)}`).join('\n')}
 ${fenced(diff, 'diff')}
 
 지난 지적이 해결됐는지와 이번 변경이 만든 회귀만 본다. 지난번에 보고 지적하지 않은 부분은 다시 지적하지 않는다.
+
+${criteriaRules(acceptanceCriteria(issue.body))}
 
 ${VERDICT_RULES}
 `;

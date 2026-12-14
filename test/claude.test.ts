@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editorArgs, parseClaudeOutput, reviewerArgs } from '../src/claude.ts';
+import { editorArgs, parseClaudeOutput, readerArgs } from '../src/claude.ts';
 import { GateflowError, parseConfig } from '../src/config.ts';
 import { buildPrompt } from '../src/worker.ts';
 
@@ -76,9 +76,9 @@ describe('editorArgs', () => {
   });
 });
 
-describe('reviewerArgs', () => {
+describe('readerArgs', () => {
   it('읽기 도구와 git diff·log·show만 허용한다', () => {
-    const args = reviewerArgs(config.reviewer, { id: 'r1', resume: false }, { type: 'object' });
+    const args = readerArgs(config.reviewer, { id: 'r1', resume: false }, { type: 'object' });
     const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--json-schema'));
     expect(allowed).toEqual(['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)']);
     expect(args).not.toContain('Edit');

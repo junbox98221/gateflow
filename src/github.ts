@@ -54,6 +54,37 @@ export async function createPr(
   return url;
 }
 
+/** 참조 이슈는 이 개수까지만 읽는다. 본문이 이슈 목록을 길게 나열해도 프롬프트가 불어나지 않게 한다. */
+export const MAX_REFERENCES = 5;
+
+/**
+ * 이슈 본문이 가리키는 같은 저장소의 이슈 번호. 스펙이나 부모 이슈를 `#1`처럼 적는 티켓이 많아서,
+ * 워커가 `gh`를 쓰지 못해도 읽을 수 있게 프로그램이 한 단계만 따라간다.
+ */
+export function referencedIssues(body: string, self: number): number[] {
+  const numbers = [...withoutCode(body).matchAll(/(?<![\w/&#])#(\d+)\b/g)].map((match) => Number(match[1]));
+  return [...new Set(numbers)].filter((number) => number !== self && number > 0).slice(0, MAX_REFERENCES);
+}
+
+/** 펜스 코드 블록은 예시일 뿐이라 참조나 완료 조건으로 읽지 않는다 */
+export function withoutFences(markdown: string): string {
+  return markdown.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, '');
+}
+
+/** 펜스 블록과 인라인 코드를 뺀다. 본문에 그냥 쓴 `#333` 같은 색상값은 거르지 못한다. */
+function withoutCode(markdown: string): string {
+  return withoutFences(markdown).replace(/`[^`\n]*`/g, '');
+}
+
+/** 참조 이슈는 본문만 넣는다. 코멘트까지 넣으면 스펙 이슈의 긴 토론이 프롬프트를 채운다. */
+export function renderReferences(references: Issue[]): string {
+  if (references.length === 0) return '';
+  const blocks = references.map(
+    (issue) => `참조 이슈 #${issue.number}: ${issue.title}\n${issue.url}\n${fenced(issue.body, 'markdown')}`,
+  );
+  return `\n\n이슈 본문이 가리키는 이슈(본문만):\n\n${blocks.join('\n\n')}`;
+}
+
 export function renderIssue(issue: Issue): string {
   const comments =
     issue.comments.length > 0

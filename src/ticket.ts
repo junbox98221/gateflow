@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chargeCall, ClaudeError, editorArgs, reviewerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
+import { chargeCall, ClaudeError, editorArgs, readerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
 import { GateflowError, loadConfig } from './config.ts';
 import { runGateLoop } from './gate-loop.ts';
-import { createPr, findPr, readIssue, type Issue } from './github.ts';
+import { runGates } from './gates.ts';
+import { createPr, findPr, readIssue, referencedIssues, type Issue } from './github.ts';
 import {
   branchExists,
   commitAll,
@@ -22,10 +23,13 @@ import {
 } from './git.ts';
 import {
   answerPrompt,
+  askPrompt,
   branchProblem,
   checkImplementerOutput,
   IMPLEMENTER_SCHEMA,
   implementPrompt,
+  parseQuestions,
+  QUESTIONS_SCHEMA,
   renamePrompt,
   revisePrompt,
   type Checked,
@@ -35,6 +39,7 @@ import type { HumanReason } from './loop.ts';
 import {
   attemptsCost,
   callAttempt,
+  formatDuration,
   outcomeExitCode,
   renderAttempts,
   renderReport,
@@ -44,12 +49,14 @@ import {
   type WorkerChanges,
 } from './report.ts';
 import {
+  acceptanceCriteria,
   describeIssue,
   judgeReview,
   parseReview,
   REVIEW_SCHEMA,
   rereviewPrompt,
   reviewPrompt,
+  type CriterionCheck,
   type Review,
   type ReviewIssue,
   type Round,
@@ -57,9 +64,14 @@ import {
 
 /** 다음에 할 일. 멈출 때도 다시 실행하면 이어 갈 단계를 적어 둔다. */
 export type Phase =
+  /** 시작 커밋에서 게이트를 돌려 환경이 준비됐는지 본다 */
+  | { at: 'baseline' }
+  /** 파일을 고치기 전에, 사람이 정할 결정이 있는지 읽기만 하는 호출로 확인한다 */
+  | { at: 'ask' }
+  /** 질문 확인을 마친 세션에 구현을 맡긴다 */
   | { at: 'implement' }
-  /** undecided로 멈췄다. 이슈의 새 코멘트(commentsSeen 이후)를 구현 워커에게 넘긴다 */
-  | { at: 'answer'; commentsSeen: number; review: Round }
+  /** undecided로 멈췄다. 이슈의 새 코멘트(commentsSeen 이후)를 구현 워커에게 넘긴다. 답이 없으면 questions를 다시 보인다 */
+  | { at: 'answer'; commentsSeen: number; review: Round; questions: string[] }
   /** 구현 워커의 JSON이 형식에 맞지 않았다. 같은 세션에 문제를 알려 다시 묻는다 */
   | { at: 'rename'; review: Round; problems: string[] }
   | { at: 'gates'; review: Round }
@@ -71,6 +83,8 @@ export type Phase =
 export type TicketState = {
   version: 1;
   issue: Issue;
+  /** 이슈 본문이 가리키는 이슈(스펙 등). 시작할 때 한 번 읽는다 */
+  references: Issue[];
   /** 시작할 때 옮겨 간 origin 기본 브랜치와 그 커밋 */
   base: { branch: string; commit: string };
   phase: Phase;
@@ -94,13 +108,19 @@ type Step = { next: Phase } | { stop: HumanReason; detail: string[]; resume: Pha
 /** 게이트·리뷰에서 사람에게 넘겼다면, 사람이 작업 트리를 고친 뒤 게이트부터 다시 돌리고 리뷰는 R1부터 한다. */
 const RECHECK: Phase = { at: 'gates', review: 1 };
 
+/** 이 필드가 생기기 전의 state.json으로 이어 가면 리뷰 기록에 criteria가 없다 */
+function countMet(criteria: CriterionCheck[] | undefined): string {
+  const checks = criteria ?? [];
+  return `${checks.filter((check) => check.met).length}/${checks.length}`;
+}
+
 /** PR 본문: 워커가 쓴 본문에 이슈를 닫는 줄이 없으면 붙이고, 게이트 기록과 리뷰 결과를 끝에 덧붙인다. */
 export function composePrBody(body: string, issue: number, gates: Attempt[], reviews: TicketState['reviews']): string {
   const closes = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #${issue}\\b`, 'i').test(body)
     ? body.trim()
     : `Closes #${issue}\n\n${body.trim()}`;
   const reviewLines = reviews.flatMap((review) => [
-    `- R${review.round}: ${review.verdict}`,
+    `- R${review.round}: ${review.verdict} (완료 조건 ${countMet(review.criteria)})`,
     ...review.issues.map((issue) => `  - ${describeIssue(issue)}`),
   ]);
   return [closes, '', '## 검사 기록', '', ...renderAttempts(gates), '', '## 리뷰', '', ...reviewLines, ''].join('\n');
@@ -161,14 +181,25 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
       throw new GateflowError('작업 트리가 깨끗하지 않습니다. 변경을 커밋하거나 치운 뒤 다시 실행하세요');
     }
     const issue = await readIssue(root, issueNumber);
+    const references: Issue[] = [];
+    for (const number of referencedIssues(issue.body, issue.number)) {
+      try {
+        references.push(await readIssue(root, number));
+      } catch (error) {
+        // PR 번호이거나 지워진 이슈일 수 있다. 참조는 보조 자료라 읽지 못해도 계속한다.
+        if (!(error instanceof GateflowError)) throw error;
+        log(`참조 #${number}를 읽지 못해 건너뜁니다: ${error.message}`);
+      }
+    }
     const branch = await fetchDefaultBranch(root);
     await detachAt(root, `origin/${branch}`);
     log(`이슈 #${issue.number} "${issue.title}"를 origin/${branch} 위에서 시작합니다`);
     return {
       version: 1,
       issue,
+      references,
       base: { branch, commit: await revParse(root, 'HEAD') },
-      phase: { at: 'implement' },
+      phase: { at: 'baseline' },
       stopped: null,
       costUsd: 0,
       sessionCosts: {},
@@ -199,6 +230,10 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
 
   function run(state: TicketState, phase: Exclude<Phase, { at: 'done' }>): Promise<Step> {
     switch (phase.at) {
+      case 'baseline':
+        return baseline();
+      case 'ask':
+        return ask(state);
       case 'implement':
         return implement(state);
       case 'answer':
@@ -242,9 +277,9 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     return result;
   }
 
-  /** 첫 구현만 새 세션을 만들고, 되묻기·답 반영·리뷰 반영은 그 세션을 이어 쓴다. */
-  function callImplementer(state: TicketState, label: string, prompt: string, resume = true): Promise<ClaudeResult> {
-    const session: Session = { id: requireImplementer(state).sessionId, resume };
+  /** 질문 확인이 만든 세션을 구현, 되묻기, 답 반영, 리뷰 반영이 이어 쓴다. */
+  function callImplementer(state: TicketState, label: string, prompt: string): Promise<ClaudeResult> {
+    const session: Session = { id: requireImplementer(state).sessionId, resume: true };
     log(`${label}: ${config.implementer.model}(${config.implementer.effort})에 맡깁니다`);
     return callClaude(state, { label, name: 'implementer', args: editorArgs(config.implementer, session, IMPLEMENTER_SCHEMA), prompt });
   }
@@ -272,32 +307,89 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
       return {
         stop: 'undecided',
         detail: [...checked.output.undecided, `답할 곳: ${state.issue.url}`],
-        resume: { at: 'answer', commentsSeen: state.issue.comments.length, review },
+        resume: { at: 'answer', commentsSeen: state.issue.comments.length, review, questions: checked.output.undecided },
       };
     }
     return { next: { at: 'gates', review } };
   }
 
+  /**
+   * 시작 커밋에서 게이트가 실패하면 의존성·환경 파일이 없거나 기본 브랜치가 원래 깨진 것이다. 워커가
+   * 환경을 스스로 메우거나 관계없는 실패를 쫓지 않도록, 워커를 부르기 전에 멈춘다.
+   */
+  async function baseline(): Promise<Step> {
+    const started = Date.now();
+    const dir = join(runDir, 'baseline');
+    await mkdir(dir, { recursive: true });
+    const { runs, failed } = await runGates(config.gates, root, dir, 1, (gate) =>
+      log(`[시작 게이트] ${gate.gate.name} ${gate.exitCode === 0 ? '통과' : '실패'} (${formatDuration(gate.durationMs)})`),
+    );
+    attempts.push({
+      kind: 'gates',
+      round: 1,
+      label: '시작 게이트',
+      durationMs: Date.now() - started,
+      passed: runs.filter((gate) => gate.exitCode === 0).map((gate) => gate.gate.name),
+      failed: failed?.gate.name ?? null,
+    });
+    if (failed) {
+      throw new GateflowError(
+        `구현 전 시작 커밋에서 게이트 ${failed.gate.name}가 실패했습니다. 의존성과 환경 파일이 준비됐는지, ` +
+          `기본 브랜치가 원래 실패하는지 확인한 뒤 다시 실행하세요. 로그: ${failed.logPath}`,
+      );
+    }
+    // 파일을 쓰는 게이트(포매터, 코드 생성 등)의 결과가 워커의 변경에 섞이지 않게 한다
+    if (!(await isClean(root))) {
+      throw new GateflowError(
+        '시작 게이트가 작업 트리를 바꿨습니다. 게이트가 파일을 쓰지 않게 하거나 그 출력을 .gitignore에 넣은 뒤 다시 실행하세요.',
+      );
+    }
+    return { next: { at: 'ask' } };
+  }
+
+  async function ask(state: TicketState): Promise<Step> {
+    const stop = overBudget(state.phase);
+    if (stop) return stop;
+    // 앞선 호출이 도중에 실패했으면 세션이 반쯤 생겼을 수 있으니, 질문 확인은 늘 새 세션으로 시작한다.
+    state.implementer = { sessionId: randomUUID(), output: null };
+    log(`질문 확인: ${config.implementer.model}(${config.implementer.effort})에 맡깁니다`);
+    const result = await callClaude(state, {
+      label: '질문 확인',
+      name: 'ask',
+      args: readerArgs(config.implementer, { id: state.implementer.sessionId, resume: false }, QUESTIONS_SCHEMA),
+      prompt: askPrompt(state.issue, state.references ?? []),
+    });
+    const questions = parseQuestions(result.structured);
+    if (!questions) return { stop: 'invalid-output', detail: ['질문 확인 결과가 형식에 맞지 않는다'], resume: { at: 'ask' } };
+    if (questions.length > 0) {
+      return {
+        stop: 'undecided',
+        detail: [...questions, `답할 곳: ${state.issue.url}`],
+        resume: { at: 'answer', commentsSeen: state.issue.comments.length, review: 1, questions },
+      };
+    }
+    return { next: { at: 'implement' } };
+  }
+
   async function implement(state: TicketState): Promise<Step> {
     const stop = overBudget(state.phase);
     if (stop) return stop;
-    // 앞선 구현 호출이 도중에 실패했으면 세션이 반쯤 생겼을 수 있으니, 구현은 늘 새 세션으로 시작한다.
-    state.implementer = { sessionId: randomUUID(), output: null };
-    const result = await callImplementer(state, '구현', implementPrompt(state.issue, config.gates, config.branchPrefix), false);
-    return accept(state, result, 1);
+    if (!state.implementer) return { next: { at: 'ask' } };
+    return accept(state, await callImplementer(state, '구현', implementPrompt(config.gates, config.branchPrefix)), 1);
   }
 
   async function answer(state: TicketState, phase: Extract<Phase, { at: 'answer' }>): Promise<Step> {
     const issue = await readIssue(root, issueNumber);
     const fresh = issue.comments.slice(phase.commentsSeen);
     if (fresh.length === 0) {
-      const undecided = requireImplementer(state).output?.undecided ?? [];
-      return { stop: 'undecided', detail: ['이슈에 새 코멘트가 없습니다', ...undecided, `답할 곳: ${issue.url}`], resume: phase };
+      // 이 필드가 생기기 전의 state.json에는 questions가 없다
+      const questions = phase.questions ?? [];
+      return { stop: 'undecided', detail: ['이슈에 새 코멘트가 없습니다', ...questions, `답할 곳: ${issue.url}`], resume: phase };
     }
     const stop = overBudget(phase);
     if (stop) return stop;
     state.issue = issue;
-    return accept(state, await callImplementer(state, '답 반영', answerPrompt(fresh)), phase.review);
+    return accept(state, await callImplementer(state, '답 반영', answerPrompt(fresh, config.gates, config.branchPrefix)), phase.review);
   }
 
   async function rename(state: TicketState, phase: Extract<Phase, { at: 'rename' }>): Promise<Step> {
@@ -336,15 +428,15 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     if (phase.round === 2 && !previous) throw new GateflowError('R2에 이어 쓸 리뷰어 세션이 상태 파일에 없습니다. --restart로 다시 시작하세요');
     const session: Session = previous ? { id: previous.sessionId, resume: true } : { id: randomUUID(), resume: false };
     const prompt = previous
-      ? rereviewPrompt(previous.issues, (await diffTrees(root, previous.tree, tree)).patch)
-      : reviewPrompt(state.issue, `origin/${state.base.branch}`, whole.patch);
+      ? rereviewPrompt(state.issue, previous.issues, (await diffTrees(root, previous.tree, tree)).patch)
+      : reviewPrompt(state.issue, state.references ?? [], `origin/${state.base.branch}`, whole.patch);
     if (phase.round === 1) state.reviews = [];
 
     log(`리뷰 R${phase.round}: ${config.reviewer.model}(${config.reviewer.effort})에 맡깁니다`);
     const result = await callClaude(state, {
       label: `리뷰 R${phase.round}`,
       name: `review-r${phase.round}`,
-      args: reviewerArgs(config.reviewer, session, REVIEW_SCHEMA),
+      args: readerArgs(config.reviewer, session, REVIEW_SCHEMA),
       prompt,
       describe: (call) => parseReview(call.structured)?.verdict ?? '형식 오류',
     });
@@ -352,7 +444,7 @@ export async function runTicket(issueNumber: number, options: { restart: boolean
     if (!parsed) return { stop: 'review-invalid', detail: [`리뷰어 출력: ${runDir}`], resume: RECHECK };
     state.reviews.push({ round: phase.round, ...parsed });
 
-    const decision = judgeReview(parsed, phase.round);
+    const decision = judgeReview(parsed, phase.round, acceptanceCriteria(state.issue.body).length);
     switch (decision.kind) {
       case 'approve':
         state.approvedTree = tree;
