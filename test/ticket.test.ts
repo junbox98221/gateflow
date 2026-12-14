@@ -82,6 +82,7 @@ const session = (args: string[]) => (args.includes('--resume') ? `resume:${optio
 const output = (extra: Record<string, unknown> = {}) => ({
   summary: 'feature.txt를 만들었다',
   undecided: [],
+  humanTodos: [],
   branch: 'feat/feature-file',
   commitTitle: 'feat: feature 파일 추가',
   prTitle: 'feat: 기능 추가',
@@ -414,6 +415,36 @@ describe('gateflow ticket', () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toContain('HEAD가 시작한 커밋');
     expect(claudeCalls()).toHaveLength(2);
+  });
+
+  it('병합 전에 사람이 할 일은 멈추지 않고 PR 본문과 출력에 남긴다', () => {
+    const result = ticket([ask, { ...implement, structured: output({ humanTodos: ['Vercel에 X를 넣는다'] }) }, approve]);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain('병합 전에 할 일: Vercel에 X를 넣는다');
+    const create = ghCalls().find((call) => call.args[1] === 'create')!;
+    expect(create.body).toContain('## 병합 전에 할 일\n\n- [ ] Vercel에 X를 넣는다');
+  });
+
+  it('같은 이슈를 돌리는 다른 gateflow가 살아 있으면 아무것도 하지 않고 종료 1', () => {
+    const lock = join(repo, '.git', 'gateflow', 'issue-4', 'lock');
+    mkdirSync(join(lock, '..'), { recursive: true });
+    writeFileSync(lock, String(process.pid));
+
+    const result = ticket([ask, implement, approve], '--restart');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`이미 다른 gateflow가 돌리고 있습니다(pid ${process.pid})`);
+    expect(claudeCalls()).toEqual([]);
+    expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
+  });
+
+  it('잠금을 남긴 프로세스가 죽었으면 잠금을 치우고 진행하고, 끝나면 잠금을 지운다', () => {
+    const dead = spawnSync('true').pid!;
+    const lock = join(repo, '.git', 'gateflow', 'issue-4', 'lock');
+    mkdirSync(join(lock, '..'), { recursive: true });
+    writeFileSync(lock, String(dead));
+
+    expect(ticket([ask, implement, approve]).code).toBe(0);
+    expect(existsSync(lock)).toBe(false);
   });
 
   it('--restart는 상태를 지우고 시작 게이트부터 다시 한다', () => {
