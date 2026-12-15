@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { chargeCall, ClaudeError, editorArgs, readerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
 import { GateflowError, loadConfig } from './config.ts';
 import { runGateLoop } from './gate-loop.ts';
-import { runGates } from './gates.ts';
+import { gateStatus, runGates } from './gates.ts';
 import { createPr, findPr, readIssue, referencedIssues, type Issue } from './github.ts';
 import {
   branchExists,
@@ -394,7 +394,7 @@ async function runUnlocked(issueNumber: number, options: TicketOptions): Promise
     const dir = join(runDir, 'baseline');
     await mkdir(dir, { recursive: true });
     const { runs, failed } = await runGates(config.gates, root, dir, 1, (gate) =>
-      log(`[시작 게이트] ${gate.gate.name} ${gate.exitCode === 0 ? '통과' : '실패'} (${formatDuration(gate.durationMs)})`),
+      log(`[시작 게이트] ${gate.gate.name} ${gateStatus(gate)} (${formatDuration(gate.durationMs)})`),
     );
     attempts.push({
       kind: 'gates',

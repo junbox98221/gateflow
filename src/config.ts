@@ -1,9 +1,13 @@
 import { readFile } from 'node:fs/promises';
 
+/** setTimeout이 받는 가장 긴 시간(2^31-1 ms)을 초로 */
+export const MAX_TIMEOUT_SEC = 2_147_483;
+
 /** gateflow 자신이 계속할 수 없는 오류. 종료 코드 1로 끝난다. */
 export class GateflowError extends Error {}
 
-export type Gate = { name: string; run: string };
+/** timeoutSec: 이 시간 안에 끝나지 않으면 명령을 프로세스 그룹째 멈추고 실패로 본다 */
+export type Gate = { name: string; run: string; timeoutSec: number };
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -25,6 +29,7 @@ export type Config = {
 
 const DEFAULTS = {
   maxFixes: 3,
+  gateTimeoutSec: 1800,
   worker: { model: 'sonnet', effort: 'medium' },
   implementer: { model: 'opus', effort: 'medium' },
   reviewer: { model: 'sonnet', effort: 'medium' },
@@ -59,7 +64,11 @@ export function parseConfig(raw: unknown): Config {
     if (!isObject(gate) || !isNonEmptyString(gate.name) || !isNonEmptyString(gate.run)) {
       throw new GateflowError(`gates[${index}]에는 비어 있지 않은 name과 run 문자열이 있어야 합니다`);
     }
-    return { name: gate.name, run: gate.run };
+    const timeoutSec = gate.timeoutSec ?? DEFAULTS.gateTimeoutSec;
+    if (typeof timeoutSec !== 'number' || !(timeoutSec > 0) || timeoutSec > MAX_TIMEOUT_SEC) {
+      throw new GateflowError(`gates[${index}].timeoutSec는 0보다 크고 ${MAX_TIMEOUT_SEC} 이하인 수여야 합니다`);
+    }
+    return { name: gate.name, run: gate.run, timeoutSec };
   });
   const names = new Set(parsedGates.map((gate) => gate.name));
   if (names.size !== parsedGates.length) throw new GateflowError('게이트 이름이 겹칩니다');
