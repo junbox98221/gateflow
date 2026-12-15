@@ -107,6 +107,62 @@ export function judgeReview(review: Review, round: Round, expected: number): Rev
   return round === 1 ? { kind: 'revise', issues: review.issues } : { kind: 'human', reason: 'review-changes' };
 }
 
+/** 근거 문자열에서 뽑은 `파일:줄` 또는 `파일:시작-끝` 하나 */
+export type EvidenceRef = { file: string; line: number; end: number };
+
+/**
+ * `src/a.ts:12`, `src/a.ts:12-20`, `src/a.ts#L12`, `src/a.ts:L12-L20`과 백틱·쉼표로 둘러싼 여러 근거를 뽑는다.
+ * 열 번호(`:12:5`)는 버린다. 시각(`10:30`)처럼 파일이 아닌 것도 뽑히므로, 판정은 evidenceProblems가 파일 존재로 거른다.
+ */
+export function evidenceRefs(evidence: string): EvidenceRef[] {
+  return [...evidence.matchAll(/([^\s`'"(),;:#]+)(?::L?|#L)(\d+)(?:\s*[-–~]\s*L?(\d+))?/g)].map((match) => {
+    const line = Number(match[2]);
+    return { file: match[1]!, line, end: match[3] === undefined ? line : Number(match[3]) };
+  });
+}
+
+/**
+ * 충족했다고 한 조건의 근거가 작업 트리의 실제 파일과 줄을 가리키는지 확인한다. 문제 목록을 돌려준다.
+ * 저장소 파일을 가리키는 근거가 하나는 있어야 하고, 그런 근거의 줄은 모두 파일 안이어야 한다.
+ * 파일이 아닌 `단어:숫자`(시각, 비율, URL)는 다른 근거가 있으면 무시한다.
+ * lineCount는 저장소 안 파일의 줄 수를, 파일이 아니거나 저장소 밖이면 null을 돌려준다.
+ */
+export async function evidenceProblems(
+  criteria: CriterionCheck[],
+  lineCount: (file: string) => Promise<number | null>,
+): Promise<string[]> {
+  const problems: string[] = [];
+  for (const check of criteria.filter((check) => check.met)) {
+    const label = `조건 "${check.criterion}"의 근거 "${check.evidence}"`;
+    const refs = evidenceRefs(check.evidence);
+    if (refs.length === 0) {
+      problems.push(`${label}: \`파일:줄\` 형식이 없다`);
+      continue;
+    }
+    const counted = await Promise.all(refs.map(async (ref) => ({ ref, count: await lineCount(ref.file) })));
+    const found = counted.filter((item): item is { ref: EvidenceRef; count: number } => item.count !== null);
+    if (found.length === 0) {
+      for (const { ref } of counted) problems.push(`${label}: ${ref.file}는 이 저장소의 파일이 아니다`);
+      continue;
+    }
+    for (const { ref, count } of found) {
+      if (ref.line < 1 || ref.end < ref.line || ref.end > count) {
+        problems.push(`${label}: ${ref.file}는 ${count}줄이라 ${ref.line}${ref.end === ref.line ? '' : `-${ref.end}`}줄이 없다`);
+      }
+    }
+  }
+  return problems;
+}
+
+export function evidencePrompt(problems: string[]): string {
+  return `방금 낸 판정에서 충족했다고 한 조건의 근거가 실제 코드를 가리키지 않는다.
+
+${problems.map((problem) => `- ${problem}`).join('\n')}
+
+해당 조건을 채우는 코드를 실제로 열어 다시 확인하고, 판정 전체를 같은 형식으로 다시 낸다. evidence에는 작업 트리에 있는 파일의 저장소 기준 경로와 줄 번호를 \`파일:줄\`로 적는다. 확인해 보니 채우지 못했으면 met을 false로 하고 spec_miss 지적을 남긴다.
+`;
+}
+
 export function describeIssue(issue: ReviewIssue): string {
   return `[${issue.category}] ${issue.file}${issue.line === null ? '' : `:${issue.line}`}: ${issue.summary}`;
 }
