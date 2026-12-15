@@ -1,5 +1,7 @@
-import { fenced, READER_COMMANDS } from './claude.ts';
+import { fenced, READER_RULE } from './claude.ts';
+import type { Gate } from './config.ts';
 import { renderIssue, renderReferences, withoutFences, type Issue } from './github.ts';
+import { gateOrder } from './worker.ts';
 
 export const CATEGORIES = ['spec_miss', 'bug', 'out_of_scope'] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -128,7 +130,13 @@ const VERDICT_RULES = `지적 기준:
 - 지적이 없으면 verdict는 approve, issues는 빈 배열이다. 지적이 하나라도 있으면 changes다.
 - line은 지적한 줄 번호이고, 특정 줄이 없으면 null이다.`;
 
-export function reviewPrompt(issue: Issue, references: Issue[], baseRef: string, diff: string): string {
+/** 리뷰는 설정의 게이트가 모두 통과한 직후에 시작한다. 비용 한도로 멈춘 리뷰를 이어 갈 때만 게이트를 다시 돌리지 않는다. */
+function gatesPassed(gates: Gate[]): string {
+  return `리뷰 직전에 이 작업 트리에서 아래 게이트가 모두 통과했다. 검사 통과는 확인된 것으로 보고, 리뷰는 변경이 이슈를 채우는지에 쓴다.
+${gateOrder(gates)}`;
+}
+
+export function reviewPrompt(issue: Issue, references: Issue[], baseRef: string, diff: string, gates: Gate[]): string {
   return `아래 GitHub 이슈를 구현한 변경을 리뷰하라. 파일은 고치지 않는다.
 
 ${renderIssue(issue)}${renderReferences(references)}
@@ -136,7 +144,9 @@ ${renderIssue(issue)}${renderReferences(references)}
 기본 브랜치(${baseRef}) 대비 변경(새 파일 포함):
 ${fenced(diff, 'diff')}
 
-주변 코드는 Read, Grep, Glob과 ${READER_COMMANDS.join(', ')}로 읽을 수 있다.
+${gatesPassed(gates)}
+
+주변 코드는 Read, Grep, Glob 도구로 읽는다. ${READER_RULE}
 
 ${criteriaRules(acceptanceCriteria(issue.body))}
 
@@ -144,7 +154,7 @@ ${VERDICT_RULES}
 `;
 }
 
-export function rereviewPrompt(issue: Issue, previous: ReviewIssue[], diff: string): string {
+export function rereviewPrompt(issue: Issue, previous: ReviewIssue[], diff: string, gates: Gate[]): string {
   return `구현 워커가 지적을 반영했다. 지난 리뷰 뒤 바뀐 부분은 아래와 같다.
 
 지난 지적:
@@ -152,6 +162,8 @@ ${previous.map((issue) => `- ${describeIssue(issue)}`).join('\n')}
 
 지난 리뷰 뒤 변경:
 ${fenced(diff, 'diff')}
+
+${gatesPassed(gates)}
 
 지난 지적이 해결됐는지와 이번 변경이 만든 회귀만 본다. 지난번에 보고 지적하지 않은 부분은 다시 지적하지 않는다.
 
