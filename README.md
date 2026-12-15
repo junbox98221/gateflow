@@ -36,6 +36,7 @@ Node 22.18 이상과 `claude` CLI가 필요합니다. 실행 의존성은 없습
 | 항목 | 결정 |
 |---|---|
 | 게이트 | 저장소 설정의 명령을 순서대로 실행. 실패하면 뒤 게이트는 건너뜀 |
+| 시간 제한 | 게이트마다 `timeoutSec`(기본 1800초). 넘으면 셸이 띄운 프로세스까지 그룹째 멈추고 종료 124 실패로 봄. 수정 워커가 고치는 대상이고, 같은 곳에서 두 번 연속 멈추면 같은 실패로 보고 사람에게 넘김 |
 | 반복 | 수정은 최대 3회. 같은 실패 지문(게이트와 오류 내용의 해시)이 2번 연속이면 멈춤 |
 | 수정 워커 | `claude -p`. 한 번 실행하는 동안 같은 세션을 `--resume`으로 이어 씀. 기본 모델 sonnet(medium) |
 | 권한 | `--permission-mode dontAsk`와 [금지 목록](#워커-권한). 권한 우회 플래그는 쓰지 않음. 사용자 전역 설정과 MCP 서버는 읽지 않고 대상 저장소의 프로젝트 설정만 읽음 |
@@ -193,7 +194,7 @@ jq '{phase: .phase.at, reason: .stopped.reason, cost: .costUsd}' "$(git rev-pars
   "gates": [
     { "name": "check", "run": "pnpm check" },
     { "name": "test", "run": "pnpm test" },
-    { "name": "e2e", "run": "pnpm e2e" }
+    { "name": "e2e", "run": "pnpm e2e", "timeoutSec": 600 }
   ],
   "maxFixes": 3,
   "worker": { "model": "sonnet", "effort": "medium" },
@@ -207,6 +208,7 @@ jq '{phase: .phase.at, reason: .stopped.reason, cost: .costUsd}' "$(git rev-pars
 - `gates` 말고는 모두 생략할 수 있고, 위 값이 기본값입니다. `worker`는 수정 워커, `implementer`는 구현 워커입니다. `implementer`부터 아래 항목은 2차(`ticket`)에서만 씁니다.
 - `branchPrefix`는 구현 워커가 정한 브랜치 이름 앞에 붙습니다. 예: `"me/"`.
 - 셸이 명령을 찾지 못하거나 실행하지 못하면(종료 126·127) 게이트 실패가 아니라 설정 오류(종료 1)로 봅니다.
+- `timeoutSec`는 게이트마다 정하고, 생략하면 1800초입니다. 시간 초과는 진행 줄에 `실패(<n>초 초과)`로, 게이트 로그 끝에 멈춘 이유로 남습니다.
 
 ## 구현 방침
 

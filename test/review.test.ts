@@ -129,8 +129,8 @@ describe('composePrBody', () => {
 describe('읽기 호출 프롬프트', () => {
   const target = { number: 7, title: '제목', body: '- [ ] 조건', url: 'https://example.com/7', comments: [] };
   const gates = [
-    { name: 'check', run: 'pnpm check' },
-    { name: 'test', run: 'pnpm test' },
+    { name: 'check', run: 'pnpm check', timeoutSec: 60 },
+    { name: 'test', run: 'pnpm test', timeoutSec: 60 },
   ];
 
   it('리뷰어에게 리뷰 직전에 통과한 게이트와 명령을 알린다', () => {
