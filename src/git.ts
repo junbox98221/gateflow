@@ -51,10 +51,19 @@ export async function snapshotTree(root: string, indexPath: string): Promise<str
   return tree;
 }
 
-export async function diffTrees(root: string, from: string, to: string): Promise<{ files: string[]; patch: string }> {
+/**
+ * `binary: false`는 바이너리 파일을 `Binary files ... differ` 한 줄로만 남긴다. 모델에게 보낼 diff는
+ * 이쪽을 쓴다. 영상 같은 큰 파일이 base85로 프롬프트를 채우기 때문이다.
+ */
+export async function diffTrees(
+  root: string,
+  from: string,
+  to: string,
+  { binary = true }: { binary?: boolean } = {},
+): Promise<{ files: string[]; patch: string }> {
   const [names, patch] = await Promise.all([
     git(['diff', '--name-only', from, to], root),
-    git(['diff', '--no-ext-diff', '--binary', from, to], root),
+    git(['diff', '--no-ext-diff', ...(binary ? ['--binary'] : []), from, to], root),
   ]);
   return { files: lines(names), patch };
 }

@@ -496,13 +496,13 @@ async function runUnlocked(issueNumber: number, options: TicketOptions): Promise
     const stop = overBudget(phase);
     if (stop) return stop;
     const tree = await snapshotTree(root, join(runDir, 'index.tmp'));
-    const whole = await diffTrees(root, state.base.commit, tree);
+    const whole = await diffTrees(root, state.base.commit, tree, { binary: false });
     if (whole.files.length === 0) return { stop: 'no-changes', detail: [], resume: RECHECK };
     const previous = phase.round === 2 ? state.reviewer : null;
     if (phase.round === 2 && !previous) throw new GateflowError('R2에 이어 쓸 리뷰어 세션이 상태 파일에 없습니다. --restart로 다시 시작하세요');
     const session: Session = previous ? { id: previous.sessionId, resume: true } : { id: randomUUID(), resume: false };
     const prompt = previous
-      ? rereviewPrompt(state.issue, previous.issues, (await diffTrees(root, previous.tree, tree)).patch)
+      ? rereviewPrompt(state.issue, previous.issues, (await diffTrees(root, previous.tree, tree, { binary: false })).patch)
       : reviewPrompt(state.issue, state.references ?? [], `origin/${state.base.branch}`, whole.patch);
     if (phase.round === 1) state.reviews = [];
 
