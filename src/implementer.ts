@@ -1,4 +1,4 @@
-import { fenced } from './claude.ts';
+import { fenced, READER_RULE } from './claude.ts';
 import type { Gate } from './config.ts';
 import { renderIssue, renderReferences, type Issue, type IssueComment } from './github.ts';
 import { describeIssue, type ReviewIssue } from './review.ts';
@@ -110,7 +110,7 @@ export function askPrompt(issue: Issue, references: Issue[]): string {
 ${renderIssue(issue)}${renderReferences(references)}
 
 순서:
-1. 저장소의 AGENTS.md·CLAUDE.md, 이슈와 참조 이슈가 가리키는 문서, 관련 코드를 읽는다.
+1. 저장소의 AGENTS.md·CLAUDE.md, 이슈와 참조 이슈가 가리키는 문서, 관련 코드를 읽는다. ${READER_RULE}
 2. 이슈, 참조 이슈, 저장소 문서와 코드로 정할 수 없는 결정만 undecided에 질문으로 적는다.
 
 적지 않는 것:

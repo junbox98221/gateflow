@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { checkImplementerOutput } from '../src/implementer.ts';
-import { acceptanceCriteria, judgeReview, parseReview, type ReviewIssue } from '../src/review.ts';
+import { READER_RULE } from '../src/claude.ts';
+import { askPrompt, checkImplementerOutput } from '../src/implementer.ts';
+import { acceptanceCriteria, judgeReview, parseReview, rereviewPrompt, reviewPrompt, type ReviewIssue } from '../src/review.ts';
 import { referencedIssues } from '../src/github.ts';
 import { composePrBody } from '../src/ticket.ts';
 
@@ -122,6 +123,29 @@ describe('composePrBody', () => {
   it('닫는 키워드가 이미 있으면 붙이지 않고, 다른 번호는 같은 이슈로 보지 않는다', () => {
     expect(composePrBody('Fixes #4', 4, [], [])).toMatch(/^Fixes #4\n/);
     expect(composePrBody('Closes #40', 4, [], [])).toMatch(/^Closes #4\n\nCloses #40/);
+  });
+});
+
+describe('읽기 호출 프롬프트', () => {
+  const target = { number: 7, title: '제목', body: '- [ ] 조건', url: 'https://example.com/7', comments: [] };
+  const gates = [
+    { name: 'check', run: 'pnpm check' },
+    { name: 'test', run: 'pnpm test' },
+  ];
+
+  it('리뷰어에게 리뷰 직전에 통과한 게이트와 명령을 알린다', () => {
+    for (const prompt of [
+      reviewPrompt(target, [], 'origin/main', '+a', gates),
+      rereviewPrompt(target, [issue('bug')], '+b', gates),
+    ]) {
+      expect(prompt).toContain('아래 게이트가 모두 통과했다');
+      expect(prompt).toContain('1. check: `pnpm check`\n2. test: `pnpm test`');
+    }
+  });
+
+  it('질문 확인과 리뷰어에게 Bash에서 거부되는 명령을 알린다', () => {
+    expect(askPrompt(target, [])).toContain(READER_RULE);
+    expect(reviewPrompt(target, [], 'origin/main', '+a', gates)).toContain(READER_RULE);
   });
 });
 

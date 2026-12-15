@@ -142,6 +142,8 @@ describe('gateflow ticket', () => {
     expect(option(reviewer!.args, '--model')).toBe('sonnet');
     expect(reviewer!.args).not.toContain('Edit');
     expect(reviewer!.prompt).toContain('+hi');
+    expect(reviewer!.prompt).toContain('아래 게이트가 모두 통과했다');
+    expect(reviewer!.prompt).toContain('1. test: `test ! -e broken.txt`');
     expect(session(reviewer!.args)).not.toBe(session(implementer!.args));
 
     // 원래 브랜치는 그대로이고, 새 브랜치에 커밋 하나가 origin까지 올라갔다
@@ -285,6 +287,7 @@ describe('gateflow ticket', () => {
     // R2는 R1 뒤에 바뀐 부분만 받는다
     expect(r2!.prompt).toContain('+fixed');
     expect(r2!.prompt).not.toContain('+hi');
+    expect(r2!.prompt).toContain('1. test: `test ! -e broken.txt`');
     expect(result.stdout).toMatch(/\| 5 \| 리뷰 R1 \| changes \|[\s\S]*\| 7 \| 게이트 1회차 \| 모두 통과 \|[\s\S]*\| 8 \| 리뷰 R2 \| approve \|/);
     const body = ghCalls().find((call) => call.args[1] === 'create')!.body!;
     expect(body).toContain('- R1: changes (완료 조건 0/1)\n  - [spec_miss]');
