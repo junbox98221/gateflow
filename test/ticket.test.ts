@@ -328,7 +328,8 @@ describe('gateflow ticket', () => {
     expect(session(asked!.args)).toBe(`resume:${option(reviewer!.args, '--session-id')}`);
     expect(asked!.args).not.toContain('Edit');
     expect(asked!.prompt).toContain('feature.txt는 1줄이라 40줄이 없다');
-    expect(asked!.prompt).toContain('src/none.ts는 이 저장소의 파일이 아니다');
+    // 저장소 파일을 가리키는 근거가 있으면 없는 파일 토큰은 무시한다
+    expect(asked!.prompt).not.toContain('src/none.ts는 이 저장소의 파일이 아니다');
   });
 
   it('다시 물어도 근거가 실제 코드를 가리키지 않으면 종료 2', () => {

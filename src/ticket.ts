@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { chargeCall, ClaudeError, editorArgs, readerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
 import { GateflowError, loadConfig } from './config.ts';
 import { runGateLoop } from './gate-loop.ts';
@@ -622,12 +622,12 @@ async function loadState(path: string): Promise<TicketState | null> {
   return state;
 }
 
-/** 저장소 안 파일의 줄 수. 파일이 아니거나 저장소 밖을 가리키면 null */
+/** 저장소 안 파일의 줄 수. 파일이 아니거나, 심볼릭 링크를 따라가서라도 저장소 밖을 가리키면 null */
 async function lineCount(root: string, file: string): Promise<number | null> {
-  const path = resolve(root, file);
-  const inside = relative(root, path);
-  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return null;
   try {
+    const path = await realpath(resolve(root, file));
+    const inside = relative(await realpath(root), path);
+    if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
     if (!(await stat(path)).isFile()) return null;
     const text = await readFile(path, 'utf8');
     return text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;

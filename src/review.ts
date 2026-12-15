@@ -110,9 +110,12 @@ export function judgeReview(review: Review, round: Round, expected: number): Rev
 /** 근거 문자열에서 뽑은 `파일:줄` 또는 `파일:시작-끝` 하나 */
 export type EvidenceRef = { file: string; line: number; end: number };
 
-/** `src/a.ts:12`, `src/a.ts:12-20`, 백틱이나 쉼표로 둘러싼 여러 근거를 모두 뽑는다. 열 번호(`:12:5`)는 버린다. */
+/**
+ * `src/a.ts:12`, `src/a.ts:12-20`, `src/a.ts#L12`, `src/a.ts:L12-L20`과 백틱·쉼표로 둘러싼 여러 근거를 뽑는다.
+ * 열 번호(`:12:5`)는 버린다. 시각(`10:30`)처럼 파일이 아닌 것도 뽑히므로, 판정은 evidenceProblems가 파일 존재로 거른다.
+ */
 export function evidenceRefs(evidence: string): EvidenceRef[] {
-  return [...evidence.matchAll(/([^\s`'"(),;:]+):(\d+)(?:\s*[-–~]\s*(\d+))?/g)].map((match) => {
+  return [...evidence.matchAll(/([^\s`'"(),;:#]+)(?::L?|#L)(\d+)(?:\s*[-–~]\s*L?(\d+))?/g)].map((match) => {
     const line = Number(match[2]);
     return { file: match[1]!, line, end: match[3] === undefined ? line : Number(match[3]) };
   });
@@ -120,6 +123,8 @@ export function evidenceRefs(evidence: string): EvidenceRef[] {
 
 /**
  * 충족했다고 한 조건의 근거가 작업 트리의 실제 파일과 줄을 가리키는지 확인한다. 문제 목록을 돌려준다.
+ * 저장소 파일을 가리키는 근거가 하나는 있어야 하고, 그런 근거의 줄은 모두 파일 안이어야 한다.
+ * 파일이 아닌 `단어:숫자`(시각, 비율, URL)는 다른 근거가 있으면 무시한다.
  * lineCount는 저장소 안 파일의 줄 수를, 파일이 아니거나 저장소 밖이면 null을 돌려준다.
  */
 export async function evidenceProblems(
@@ -134,10 +139,14 @@ export async function evidenceProblems(
       problems.push(`${label}: \`파일:줄\` 형식이 없다`);
       continue;
     }
-    for (const ref of refs) {
-      const count = await lineCount(ref.file);
-      if (count === null) problems.push(`${label}: ${ref.file}는 이 저장소의 파일이 아니다`);
-      else if (ref.line < 1 || ref.end < ref.line || ref.end > count) {
+    const counted = await Promise.all(refs.map(async (ref) => ({ ref, count: await lineCount(ref.file) })));
+    const found = counted.filter((item): item is { ref: EvidenceRef; count: number } => item.count !== null);
+    if (found.length === 0) {
+      for (const { ref } of counted) problems.push(`${label}: ${ref.file}는 이 저장소의 파일이 아니다`);
+      continue;
+    }
+    for (const { ref, count } of found) {
+      if (ref.line < 1 || ref.end < ref.line || ref.end > count) {
         problems.push(`${label}: ${ref.file}는 ${count}줄이라 ${ref.line}${ref.end === ref.line ? '' : `-${ref.end}`}줄이 없다`);
       }
     }

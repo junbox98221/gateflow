@@ -44,6 +44,13 @@ describe('evidenceRefs', () => {
     ]);
   });
 
+  it('GitHub식 #L12와 :L12-L20도 뽑는다', () => {
+    expect(evidenceRefs('src/routes/$id.tsx#L12, app/[id]/page.tsx:L3-L5')).toEqual([
+      { file: 'src/routes/$id.tsx', line: 12, end: 12 },
+      { file: 'app/[id]/page.tsx', line: 3, end: 5 },
+    ]);
+  });
+
   it('파일:줄이 없으면 빈 목록', () => {
     expect(evidenceRefs('구현함')).toEqual([]);
   });
@@ -69,6 +76,16 @@ describe('evidenceProblems', () => {
       '조건 "범위 밖"의 근거 "a.ts:8-12": a.ts는 10줄이라 8-12줄이 없다',
       '조건 "형식 없음"의 근거 "구현함": `파일:줄` 형식이 없다',
     ]);
+  });
+});
+
+describe('evidenceProblems의 파일이 아닌 토큰', () => {
+  const lineCount = async (file: string) => (file === 'a.ts' ? 10 : null);
+
+  it('저장소 파일을 가리키는 근거가 있으면 시각·URL 같은 토큰은 무시한다', async () => {
+    expect(
+      await evidenceProblems([{ criterion: '조건', met: true, evidence: 'a.ts:3에서 10:30 이후 https://x.dev/y.ts:12 형식으로 보인다' }], lineCount),
+    ).toEqual([]);
   });
 });
 
