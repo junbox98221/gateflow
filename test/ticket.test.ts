@@ -318,6 +318,29 @@ describe('gateflow ticket', () => {
     expect(claudeCalls()).toHaveLength(3);
   });
 
+  it('충족했다는 조건의 근거가 실제 파일·줄이 아니면 리뷰어 세션에 한 번 되묻고, 고쳐지면 이어 간다', () => {
+    const bogus = { structured: { verdict: 'approve', criteria: [{ ...met, evidence: 'feature.txt:40, src/none.ts:1' }], issues: [] } };
+    const result = ticket([ask, implement, bogus, approve]);
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('| 6 | 리뷰 R1 근거 재요청 | approve |');
+    const [, , reviewer, asked] = claudeCalls();
+    expect(session(asked!.args)).toBe(`resume:${option(reviewer!.args, '--session-id')}`);
+    expect(asked!.args).not.toContain('Edit');
+    expect(asked!.prompt).toContain('feature.txt는 1줄이라 40줄이 없다');
+    expect(asked!.prompt).toContain('src/none.ts는 이 저장소의 파일이 아니다');
+  });
+
+  it('다시 물어도 근거가 실제 코드를 가리키지 않으면 종료 2', () => {
+    const bogus = { structured: { verdict: 'approve', criteria: [{ ...met, evidence: '구현함' }], issues: [] } };
+    const result = ticket([ask, implement, bogus, bogus]);
+
+    expect(result.code).toBe(2);
+    expect(result.stdout).toContain('리뷰 판정 JSON이 형식에 맞지 않거나 서로 모순됨');
+    expect(result.stdout).toContain('근거 "구현함": `파일:줄` 형식이 없다');
+    expect(claudeCalls()).toHaveLength(4);
+  });
+
   it('approve인데 지적이 있으면 모순으로 보고 종료 2', () => {
     const result = ticket([ask, implement, { structured: { verdict: 'approve', criteria: [met], issues: [finding()] } }]);
     expect(result.code).toBe(2);

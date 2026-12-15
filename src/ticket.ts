@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { chargeCall, ClaudeError, editorArgs, readerArgs, runClaude, type ClaudeResult, type Session, type SessionCosts } from './claude.ts';
 import { GateflowError, loadConfig } from './config.ts';
 import { runGateLoop } from './gate-loop.ts';
@@ -51,6 +51,8 @@ import {
 import {
   acceptanceCriteria,
   describeIssue,
+  evidencePrompt,
+  evidenceProblems,
   judgeReview,
   parseReview,
   REVIEW_SCHEMA,
@@ -514,8 +516,26 @@ async function runUnlocked(issueNumber: number, options: TicketOptions): Promise
       prompt,
       describe: (call) => parseReview(call.structured)?.verdict ?? '형식 오류',
     });
-    const parsed = parseReview(result.structured);
+    let parsed = parseReview(result.structured);
     if (!parsed) return { stop: 'review-invalid', detail: [`리뷰어 출력: ${runDir}`], resume: RECHECK };
+    // 충족했다는 조건의 근거가 실제 파일·줄이 아니면 같은 세션에 한 번 되묻는다
+    const problems = await evidenceProblems(parsed.criteria, (file) => lineCount(root, file));
+    if (problems.length > 0) {
+      const stop = overBudget(phase);
+      if (stop) return stop;
+      log(`리뷰 R${phase.round} 근거 재요청: 근거 ${problems.length}개가 실제 파일·줄을 가리키지 않습니다`);
+      const retry = await callClaude(state, {
+        label: `리뷰 R${phase.round} 근거 재요청`,
+        name: `review-r${phase.round}-evidence`,
+        args: readerArgs(config.reviewer, { id: session.id, resume: true }, REVIEW_SCHEMA),
+        prompt: evidencePrompt(problems),
+        describe: (call) => parseReview(call.structured)?.verdict ?? '형식 오류',
+      });
+      parsed = parseReview(retry.structured);
+      if (!parsed) return { stop: 'review-invalid', detail: [`리뷰어 출력: ${runDir}`], resume: RECHECK };
+      const remaining = await evidenceProblems(parsed.criteria, (file) => lineCount(root, file));
+      if (remaining.length > 0) return { stop: 'review-invalid', detail: remaining, resume: RECHECK };
+    }
     state.reviews.push({ round: phase.round, ...parsed });
 
     const decision = judgeReview(parsed, phase.round, acceptanceCriteria(state.issue.body).length);
@@ -600,4 +620,18 @@ async function loadState(path: string): Promise<TicketState | null> {
   }
   if (state.version !== 1) throw new GateflowError(`상태 파일 형식을 알 수 없습니다: ${path}. --restart로 다시 시작하세요`);
   return state;
+}
+
+/** 저장소 안 파일의 줄 수. 파일이 아니거나 저장소 밖을 가리키면 null */
+async function lineCount(root: string, file: string): Promise<number | null> {
+  const path = resolve(root, file);
+  const inside = relative(root, path);
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return null;
+  try {
+    if (!(await stat(path)).isFile()) return null;
+    const text = await readFile(path, 'utf8');
+    return text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
+  } catch {
+    return null;
+  }
 }

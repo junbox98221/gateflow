@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { READER_RULE } from '../src/claude.ts';
 import { askPrompt, checkImplementerOutput } from '../src/implementer.ts';
-import { acceptanceCriteria, judgeReview, parseReview, rereviewPrompt, reviewPrompt, type ReviewIssue } from '../src/review.ts';
+import { acceptanceCriteria, evidenceProblems, evidenceRefs, judgeReview, parseReview, rereviewPrompt, reviewPrompt, type ReviewIssue } from '../src/review.ts';
 import { referencedIssues } from '../src/github.ts';
 import { composePrBody } from '../src/ticket.ts';
 
@@ -32,6 +32,43 @@ describe('judgeReview', () => {
     expect(judgeReview({ verdict: review.verdict, criteria: [...review.criteria], issues: [...review.issues] }, round, expected)).toEqual(
       decision,
     );
+  });
+});
+
+describe('evidenceRefs', () => {
+  it('파일:줄과 파일:시작-끝을 여러 개 뽑고, 백틱과 열 번호는 버린다', () => {
+    expect(evidenceRefs('`src/list.tsx:40`, src/a.ts:12-20 그리고 b.ts:3:7')).toEqual([
+      { file: 'src/list.tsx', line: 40, end: 40 },
+      { file: 'src/a.ts', line: 12, end: 20 },
+      { file: 'b.ts', line: 3, end: 3 },
+    ]);
+  });
+
+  it('파일:줄이 없으면 빈 목록', () => {
+    expect(evidenceRefs('구현함')).toEqual([]);
+  });
+});
+
+describe('evidenceProblems', () => {
+  const files: Record<string, number> = { 'a.ts': 10 };
+  const lineCount = async (file: string) => files[file] ?? null;
+
+  it('충족한 조건의 근거만 보고, 없는 파일·범위 밖 줄·형식 없음을 문제로 돌려준다', async () => {
+    const problems = await evidenceProblems(
+      [
+        { criterion: '맞음', met: true, evidence: 'a.ts:1-10' },
+        { criterion: '못 채움', met: false, evidence: '없음' },
+        { criterion: '없는 파일', met: true, evidence: 'b.ts:1' },
+        { criterion: '범위 밖', met: true, evidence: 'a.ts:8-12' },
+        { criterion: '형식 없음', met: true, evidence: '구현함' },
+      ],
+      lineCount,
+    );
+    expect(problems).toEqual([
+      '조건 "없는 파일"의 근거 "b.ts:1": b.ts는 이 저장소의 파일이 아니다',
+      '조건 "범위 밖"의 근거 "a.ts:8-12": a.ts는 10줄이라 8-12줄이 없다',
+      '조건 "형식 없음"의 근거 "구현함": `파일:줄` 형식이 없다',
+    ]);
   });
 });
 
