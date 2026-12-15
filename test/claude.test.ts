@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editorArgs, parseClaudeOutput, readerArgs } from '../src/claude.ts';
+import { editorArgs, fenced as fence, parseClaudeOutput, readerArgs } from '../src/claude.ts';
 import { GateflowError, parseConfig } from '../src/config.ts';
 import { buildPrompt } from '../src/worker.ts';
 
@@ -126,6 +126,11 @@ describe('buildPrompt', () => {
     });
     expect(fenced).toContain('````text\n```\ncode\n```\n````');
     expect(fenced).toContain('다시 실패했다');
+  });
+
+  it('백틱 묶음이 아주 많은 텍스트도 감싼다', () => {
+    const text = '`a'.repeat(500_000) + '````';
+    expect(fence(text).startsWith('`````text\n')).toBe(true);
   });
 });
 
