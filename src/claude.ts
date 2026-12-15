@@ -23,6 +23,15 @@ export const DENIED_COMMANDS = [
 /** 읽기만 하는 호출(질문 확인, 리뷰)이 Bash로 실행할 수 있는 명령. */
 export const READER_COMMANDS = ['git diff', 'git log', 'git show'];
 
+/**
+ * 읽기 호출에게 알리는 Bash 규칙. Claude Code는 목록 밖이어도 저장소 안을 읽기만 하는 명령은 실행하고,
+ * 읽기만 하는지 판단할 수 없는 명령은 dontAsk 모드에서 거부한다. 거부된 호출은 턴만 쓰고 끝난다.
+ */
+export const READER_RULE =
+  'Bash로는 이 저장소 안의 파일을 읽는 명령(cat, ls, grep, head, git status·diff·log·show 등)을 파이프와 `&&`로 이어 쓴다. ' +
+  '셸 변수, `$(...)`, `<(...)`, 반복문, 중괄호 확장(`{a,b}`), 저장소 밖 경로, 파일 쓰기, ' +
+  '스크립트 실행(pnpm, node -e 등), 네트워크(gh, curl)는 권한에서 거부된다.';
+
 const EDITOR_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'];
 const READER_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
 
