@@ -26,6 +26,7 @@ describe('parseConfig', () => {
     ['branchPrefix 숫자', { gates: [{ name: 'a', run: 'x' }], branchPrefix: 1 }],
     ['maxCostUsd 0', { gates: [{ name: 'a', run: 'x' }], maxCostUsd: 0 }],
     ['timeoutSec 0', { gates: [{ name: 'a', run: 'x', timeoutSec: 0 }] }],
+    ['timeoutSec가 setTimeout 상한 초과', { gates: [{ name: 'a', run: 'x', timeoutSec: 3_000_000 }] }],
     ['timeoutSec 문자열', { gates: [{ name: 'a', run: 'x', timeoutSec: '60' }] }],
   ])('%s이면 GateflowError', (_label, raw) => {
     expect(() => parseConfig(raw)).toThrow(GateflowError);

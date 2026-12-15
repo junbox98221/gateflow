@@ -1,5 +1,8 @@
 import { readFile } from 'node:fs/promises';
 
+/** setTimeout이 받는 가장 긴 시간(2^31-1 ms)을 초로 */
+export const MAX_TIMEOUT_SEC = 2_147_483;
+
 /** gateflow 자신이 계속할 수 없는 오류. 종료 코드 1로 끝난다. */
 export class GateflowError extends Error {}
 
@@ -62,8 +65,8 @@ export function parseConfig(raw: unknown): Config {
       throw new GateflowError(`gates[${index}]에는 비어 있지 않은 name과 run 문자열이 있어야 합니다`);
     }
     const timeoutSec = gate.timeoutSec ?? DEFAULTS.gateTimeoutSec;
-    if (typeof timeoutSec !== 'number' || !(timeoutSec > 0)) {
-      throw new GateflowError(`gates[${index}].timeoutSec는 0보다 큰 수여야 합니다`);
+    if (typeof timeoutSec !== 'number' || !(timeoutSec > 0) || timeoutSec > MAX_TIMEOUT_SEC) {
+      throw new GateflowError(`gates[${index}].timeoutSec는 0보다 크고 ${MAX_TIMEOUT_SEC} 이하인 수여야 합니다`);
     }
     return { name: gate.name, run: gate.run, timeoutSec };
   });

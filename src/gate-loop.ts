@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chargeCall, ClaudeError, editorArgs, runClaude, type ClaudeResult, type SessionCosts } from './claude.ts';
 import type { Config } from './config.ts';
-import { gateStatus, runGates } from './gates.ts';
+import { failureText, gateStatus, runGates } from './gates.ts';
 import { changedFiles, diffTrees, snapshotTree } from './git.ts';
 import { advance, fingerprint, initialState, type HumanReason } from './loop.ts';
 import { callAttempt, formatDuration, type Attempt, type WorkerChanges } from './report.ts';
@@ -45,7 +45,7 @@ export async function runGateLoop(run: GateLoopRun): Promise<GateLoopResult> {
     });
     if (!failed) return { kind: 'pass' };
 
-    const step = advance(state, fingerprint(failed.gate.name, failed.output), config.maxFixes);
+    const step = advance(state, fingerprint(failed.gate.name, failureText(failed)), config.maxFixes);
     if (step.decision.kind !== 'fix') return step.decision;
     const stop = run.beforeWorker?.() ?? null;
     if (stop) return { kind: 'human', reason: stop };
